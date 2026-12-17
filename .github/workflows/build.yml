@@ -1,0 +1,99 @@
+name: Build and SonarQube
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, tests, coverage and SonarQube
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SONAR_USER_HOME: ${{ runner.temp }}/sonar
+    steps:
+      - name: Check out the analyzed commit with full history
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type check the application, scripts, tests and configuration
+        run: npm run typecheck
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Run tests with real V8 coverage
+        run: npm run test:coverage
+
+      - name: Require a nonempty LCOV report
+        run: |
+          if (!(Test-Path 'coverage/lcov.info') -or (Get-Item 'coverage/lcov.info').Length -eq 0) {
+            throw 'Coverage generation did not produce coverage/lcov.info.'
+          }
+
+      # Fork and Dependabot PRs still run all local verification, without secrets.
+      # Never use pull_request_target to run a PR's code with a privileged token.
+      - name: Explain unavailable SonarQube verification for untrusted PRs
+        if: >-
+          github.event_name == 'pull_request' &&
+          (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')
+        run: |
+          '::notice::SonarQube analysis and quality gate are NOT verified for this fork or Dependabot PR; local checks only.'
+          'SonarQube: NOT VERIFIED (fork/Dependabot PR; no analysis credentials supplied).' >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Require the SonarQube secret for trusted analysis
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) {
+            throw 'SONAR_TOKEN is unavailable. Trusted CI cannot claim SonarQube verification.'
+          }
+
+      - name: Cache SonarQube analyzers
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SONAR_USER_HOME }}/cache
+          key: ${{ runner.os }}-sonar-analyzers-v1
+
+      - name: Analyze this commit and wait for its quality gate
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >-
+            -Dsonar.scm.revision=${{ github.event.pull_request.head.sha || github.sha }}
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300

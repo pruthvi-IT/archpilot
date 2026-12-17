@@ -8,7 +8,7 @@ The current repository is an Omega-generated starter, not a finished product. It
 
 - **Tirion**: AI-assisted repository development, inspection, documentation, and verification under human review. It is a development assistant, not a deployed ArchPilot runtime dependency.
 - **Omega**: the generated agent specification, SDK/CLI runtime, tool and skill declarations, approval-aware workflows, evals, simulations, and release evidence.
-- **SonarQube**: intended static analysis for code quality and security findings during development. No SonarQube integration or analysis result is configured or claimed by this step; any future scanner token must stay outside Git.
+- **SonarQube Cloud**: independent static analysis and quality-gate verification in GitHub Actions. Vitest generates coverage locally; SonarQube imports it rather than generating or inventing it. A configured pipeline is not a claim that a hosted analysis has passed; scanner credentials stay outside Git.
 
 ## Repository security and licensing
 
@@ -50,6 +50,63 @@ runs the same agent through the SDK with the real implementations in `tools.ts`.
 to implemented.
 
 Model id: `echo`.
+
+## CI, tests, and SonarQube Cloud
+
+### Local verification (Node.js 22.18 or newer in the Node 22 line)
+
+```powershell
+npm.cmd ci
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run test:coverage
+```
+
+On other shells, `npm` can replace `npm.cmd`. The Windows command shim avoids changing PowerShell execution policy. This TypeScript starter uses `tsx` and `noEmit`; type checking is its compile/build verification, with no separate distribution bundle. Type checking includes application code, scripts, tests, and Vitest configuration.
+
+Vitest and `@vitest/coverage-v8` are pinned to matching versions. Tests exercise actual generated tool bodies (including learning-hook rejection), tool/skill contract alignment, the real echo-runtime entrypoint, and the release guard's existing branches. No external connector is enabled. The release-guard tests use isolated file/environment doubles and restore the environment; they do not enable its override in CI.
+
+`npm run test:coverage` reruns the suite with V8 instrumentation, cleans old reports, and writes genuine `coverage/lcov.info`, `coverage/coverage-summary.json`, and an HTML LCOV report under `coverage/lcov-report/`. Coverage includes all current executable first-party TypeScript: `quickstart.ts`, `tools.ts`, `skills.ts`, and `scripts/**/*.ts`, including unexecuted files in those paths. Tests and the test-runner configuration are not application coverage targets. If new application directories are added, extend `coverage.include`; do not omit source to improve percentages. Coverage output remains ignored by Git. No coverage exclusions or quality-gate relaxations are set in SonarQube.
+
+### GitHub Actions configuration
+
+`.github/workflows/build.yml` runs on pushes to `main` and PR events `opened`, `synchronize`, `reopened`, and `ready_for_review`. It uses `windows-latest`, Node.js 22, full checkout history, and read-only `contents` permission, with persisted checkout credentials disabled. Checkout, cache, setup-node, and SonarQube scan actions are pinned to commit SHAs; the three required generated action references are used unchanged.
+
+The job installs via `npm ci`, type checks, runs automated tests, generates coverage, verifies that LCOV is nonempty, and submits analysis. npm package downloads and SonarQube analyzers are cached, not installed `node_modules`, credentials, or coverage. Runtime sandbox policy is unchanged; these developer checks do not invoke agent shell commands or bypass the Windows network-confinement refusal.
+
+For trusted runs, the SonarQube token is available only to the token-presence check and scanner, not as a job-wide environment variable. A missing token fails trusted CI. Fork and Dependabot PRs run type checking/tests/coverage without an analysis token; SonarQube is explicitly marked **NOT VERIFIED**, never reported as passed. There is no `pull_request_target` or privileged follow-up executing fork code. Review same-repository contributions before allowing secret-bearing workflows to run.
+
+### SonarQube setup and quality gate
+
+- Service: `https://sonarcloud.io`
+- Organization: `pruthvi-it`
+- Project key: `pruthvi-IT_archpilot`
+- Project name: `archpilot`
+- Repository: `pruthvi-IT/archpilot`; default branch: `main`
+- Analysis method: **GitHub Actions (CI-based)**
+
+`sonar-project.properties` analyzes first-party files from the repository root, classifies `tests/**/*.test.ts` as tests, and imports `coverage/lcov.info` with `sonar.javascript.lcov.reportPaths`. Dependency/build/coverage output and local Omega/generated framework copies are excluded; executable Omega starter TypeScript and root project specifications are retained in source scope.
+
+A repository administrator must configure the Actions secret named **`SONAR_TOKEN`** with project analysis permission. Do not paste the token into configuration, command lines, logs, issues, or this README. No token is requested or managed by this change.
+
+In SonarQube Cloud, check **Administration > Analysis Method** and ensure **Automatic Analysis is OFF**. CI-based and automatic analysis must not run together, and automatic analysis does not import this coverage. The committed properties and workflow establish CI-based expectations but cannot confirm or change the remote setting; an administrator must verify it before the first hosted run.
+
+The checkout and `sonar.scm.revision` both identify the PR head SHA (or pushed SHA). `sonar.qualitygate.wait=true` makes the scanner wait for the analysis it just submitted, rather than querying a possibly stale project-wide status. A failed gate, scanner error, or 300-second gate timeout fails the job; there is no `continue-on-error`. Existing server quality-gate rules are not modified. Configure branch protection to require the appropriate checks, including SonarQube's quality-gate check, rather than treating a fork's local-only success as quality-gate approval.
+
+### Troubleshooting and known limitations
+
+- **PowerShell blocks `npm.ps1`:** use `npm.cmd`; do not weaken execution policy or disable sandbox protections.
+- **Unsupported Node version:** use Node 22.18+ (required by the installed Omega runtime; CI selects the current Node 22 release), then reinstall from the lockfile.
+- **Missing/unauthorized analysis token:** a repository administrator should check secret availability and project permissions without printing the value. Fork/Dependabot skips are intentional; they are not a quality-gate pass.
+- **Duplicate/automatic-analysis conflict:** turn Automatic Analysis off in SonarQube Cloud before retrying CI.
+- **Coverage missing or 0%:** run coverage from the repository root, confirm the LCOV file is fresh and its `SF:` entries match analyzed source paths, and inspect scanner import warnings. Never hand-edit LCOV.
+- **Quality gate fails or times out:** inspect that commit's analysis and background task on SonarQube Cloud. Fix the code/test issue or service failure and rerun; do not reduce thresholds or ignore the failure.
+- **Scaffold release guard:** `npm run check:scaffold` is expected to fail while generated tools remain. Tests document that behavior; this CI is development verification, not a production release bypass. The current guard skips unreadable input files; that existing fail-open edge is covered by tests, not fixed by this integration.
+- **Hosted verification:** a local green suite is not evidence that GitHub Actions, project binding, PR decoration, branch protection, Automatic Analysis settings, or the remote quality gate have been verified. Confirm those after an explicitly authorized publication/run.
+
+Vortex remains optional and is not required, installed, or configured here.
+
+References: [SonarQube Cloud GitHub Actions and quality-gate waiting](https://docs.sonarsource.com/sonarqube-cloud/analyzing-source-code/ci-based-analysis/github-actions-for-sonarcloud) and [JavaScript/TypeScript LCOV coverage and CI-based analysis](https://docs.sonarsource.com/sonarqube-cloud/analyzing-source-code/test-coverage/javascript-typescript-test-coverage).
 
 ## What Was Created
 
