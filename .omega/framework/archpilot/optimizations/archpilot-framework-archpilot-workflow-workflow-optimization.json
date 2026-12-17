@@ -1,0 +1,43 @@
+{
+  "agents": [
+    "../agents/archpilot.json"
+  ],
+  "candidates": [
+    {
+      "agents": [
+        "../agents/archpilot.json"
+      ],
+      "description": "Baseline candidate generated from a code-first Omega workflow.",
+      "id": "archpilot-workflow-baseline",
+      "metadata": {
+        "omega": {
+          "framework": {
+            "bundleId": "archpilot-framework",
+            "role": "baseline",
+            "workflowId": "archpilot-workflow"
+          }
+        }
+      },
+      "workflow": "../workflows/archpilot-workflow.json"
+    }
+  ],
+  "constraints": {
+    "maxFailedSuites": 0,
+    "minImprovement": 0,
+    "minScore": 1,
+    "requireAllPassed": true
+  },
+  "id": "archpilot-framework-archpilot-workflow-workflow-optimization",
+  "metadata": {
+    "omega": {
+      "framework": {
+        "bundleId": "archpilot-framework",
+        "optimizer": "workflow",
+        "workflowId": "archpilot-workflow"
+      }
+    }
+  },
+  "workflowEvalSuites": [
+    "../workflow-evals/archpilot-framework-archpilot-workflow-workflow-eval.json"
+  ]
+}

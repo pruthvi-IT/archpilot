@@ -1,0 +1,38 @@
+{
+  "candidates": [
+    {
+      "description": "Baseline candidate generated from a code-first Omega agent.",
+      "id": "archpilot-baseline",
+      "metadata": {
+        "omega": {
+          "framework": {
+            "agentId": "archpilot",
+            "bundleId": "archpilot-framework",
+            "role": "baseline"
+          }
+        }
+      },
+      "spec": "../agents/archpilot.json"
+    }
+  ],
+  "constraints": {
+    "maxFailedScenarios": 0,
+    "maxFailedSuites": 0,
+    "minImprovement": 0,
+    "minScore": 1,
+    "requireAllPassed": true
+  },
+  "evalSuites": [
+    "../evals/archpilot-framework-archpilot-agent-eval.json"
+  ],
+  "id": "archpilot-framework-archpilot-agent-optimization",
+  "metadata": {
+    "omega": {
+      "framework": {
+        "agentId": "archpilot",
+        "bundleId": "archpilot-framework",
+        "optimizer": "agent"
+      }
+    }
+  }
+}
