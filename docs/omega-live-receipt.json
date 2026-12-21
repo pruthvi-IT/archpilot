@@ -1,0 +1,35 @@
+{
+  "fixtureCommit": "b109651b2dd4bf4c605b0fc7e27da57dea956777",
+  "at": "2026-12-18T07:43:53.042Z",
+  "model": "google:gemini-3.5-flash-lite",
+  "status": "succeeded",
+  "omegaWorkflowReceipt": "4d49a44dbd351232",
+  "completedSteps": ["input", "scan", "auditor", "strategist", "guardian", "final"],
+  "agentReceipts": [
+    { "agent": "auditor", "traceDigest": "3501896bf398effe" },
+    { "agent": "strategist", "traceDigest": "9f38180a04056f8f" },
+    { "agent": "guardian", "traceDigest": "7127dc350bda58b2" }
+  ],
+  "toolReceipts": [
+    { "event": "architecture.tool_verified", "receiptDigest": "db07caba264d6494" },
+    { "event": "auditor.tool_verified", "receiptDigest": "1b274a5ac82c69ce" },
+    { "event": "handoff.tool_verified", "receiptDigest": "7c10c4af9527f1f3" },
+    { "event": "handoff.tool_verified", "receiptDigest": "cba19178fdd4940b" },
+    { "event": "handoff.tool_verified", "receiptDigest": "292ab369f1d81681" }
+  ],
+  "modelRequests": [
+    { "node": "auditor", "httpStatus": 200 },
+    { "node": "auditor", "httpStatus": 200 },
+    { "node": "strategist", "httpStatus": 200 },
+    { "node": "guardian", "httpStatus": 200 }
+  ],
+  "validatedHandoffs": ["auditor", "strategist", "guardian"],
+  "confirmed": 18,
+  "advisories": 5,
+  "handoffDiagnostics": [],
+  "reviewReady": 4,
+  "rejected": 0,
+  "deferred": 0,
+  "blockedTirionTasks": 4,
+  "codeValidation": "not_run"
+}

@@ -1,0 +1,10 @@
+{
+  "step": 8,
+  "scope": "native_tool_free_connectivity_preflight",
+  "installedCliHelpInspected": true,
+  "dedicatedWorkerHomeConfiguredInShell": false,
+  "commandExitCode": 1,
+  "result": { "worker": "tirion", "status": "failed", "code": "RUN_FAILED" },
+  "liveOmegaToTirionRefactoring": "not_dispatched",
+  "liveRefactoringReceipt": null
+}

@@ -1,0 +1,18 @@
+# This is a loopback marker, not the upstream credential. The gateway discards client headers.
+[provider_profiles.worker-gemini]
+service = "openai_compatible"
+base_url = "http://127.0.0.1:4000/v1"
+wire_api = "chat"
+authentication.primary = { source = "environment", name = "ARCHPILOT_RELAY_MARKER" }
+
+[model_profiles.worker]
+provider_profile = "worker-gemini"
+base_model = "gemini-3.5-flash-lite"
+
+[roles]
+build = "worker"
+ask = "worker"
+
+[hooks]
+enabled = false
+skills_enabled = false

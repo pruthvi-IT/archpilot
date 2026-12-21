@@ -1,0 +1,11 @@
+**
+!.dockerignore
+!docker/
+!docker/tirion/
+!docker/tirion/Dockerfile
+!docker/tirion/settings.toml
+!src/
+!src/docker-worker/
+!src/docker-worker/gateway.ts
+!src/docker-worker/worker.ts
+!src/docker-worker/diagnostics.ts

@@ -2,11 +2,11 @@
 
 ArchPilot is an early-stage, approval-aware AI agent project for the **Night Shift 2026 hackathon**. Our objective is to demonstrate a reliable, reviewable path from a user request to an explicit plan, governed tool use, and inspectable evidence, with security and code quality considered from the start.
 
-The current repository is an Omega-generated starter, not a finished product. Its tools are stubs and the model is `echo`; this initialization step adds no business logic or external integrations.
+ArchPilot combines a loopback-only Fastify backend, read-only Flutter/Dart architecture analysis, and durable Omega review workflows. The original Omega starter still defaults to `echo`; its generated application tool stubs are separate from the implemented backend. The scaffold guard blocks `npm pack` and production packaging until those stubs are implemented or retired.
 
 ## Development roles
 
-- **Tirion**: AI-assisted repository development, inspection, documentation, and verification under human review. It is a development assistant, not a deployed ArchPilot runtime dependency.
+- **Tirion**: development assistant and optional, tool-restricted worker for explicitly approved synthetic refactoring proposals. It is not required for the read-only architecture workflow.
 - **Omega**: the generated agent specification, SDK/CLI runtime, tool and skill declarations, approval-aware workflows, evals, simulations, and release evidence.
 - **SonarQube Cloud**: independent static analysis and quality-gate verification in GitHub Actions. Vitest generates coverage locally; SonarQube imports it rather than generating or inventing it. A configured pipeline is not a claim that a hosted analysis has passed; scanner credentials stay outside Git.
 
@@ -49,7 +49,77 @@ runs the same agent through the SDK with the real implementations in `tools.ts`.
 `tools.ts` and delete its entry from `omega.capabilities.json` to move a capability from declared
 to implemented.
 
-Model id: `echo`.
+The starter agent uses `echo`. The optional Step 4 connectivity check exercises the hosted Gemini backend separately:
+
+```powershell
+npm.cmd run check:gemini
+```
+
+With Node.js 22.18+, the command loads the optional root `.env` using Node's native loader. Use `.env.example` as a template for the Git-ignored `.env`, or inject `GEMINI_API_KEY` through your secret manager. Existing process environment values take precedence over `.env`, even when empty. Never put the key in command arguments, tracked files, or logs. Set `OMEGA_MODEL` to the `google:gemini-…` route to verify, or leave it unset or empty to use `google:gemini-3.5-flash`, the example in the [official Omega Gemini guide](https://docs.futureagi.com/docs/omega/integrations/models/google-gemini). The check verifies the model through Google's metadata endpoint, then uses the Omega SDK to ask Gemini to call a local `add` tool with `27` and `15`. Omega ends the run on the tool result. Success requires an execution receipt returning `42`, not just matching model text. It reports HTTP statuses and a trace ID, not credentials, headers, or provider error bodies.
+
+The live check requires network access to Google's Gemini API and can consume quota. It sends only a synthetic arithmetic prompt and result. Offline tests use fixture responses and cannot establish live connectivity. The starter agent, sandbox policy, and Tirion authentication are unchanged.
+
+## Step 4 backend
+
+```powershell
+npm.cmd run backend
+```
+
+The Fastify server binds to `127.0.0.1:3000` by default. Do not expose it through a reverse proxy: it is a local diagnostics API, not an authenticated public service. It uses the same optional `.env` and environment precedence as `check:gemini`. `ARCHPILOT_PORT` and `ARCHPILOT_LOG_LEVEL` are validated at startup. Invalid configuration and provider failures are reported without logging keys, request URLs, headers, or upstream error bodies.
+
+| Endpoint | Meaning |
+| --- | --- |
+| `GET /health` | `200` when the HTTP service is running, independent of the provider. |
+| `GET /ready` | `200` only after the real Omega Gemini startup check succeeds; otherwise `503`. |
+| `GET /integrations` | Last Gemini startup result and trace ID on success. Tirion is `disabled` or `unverified` in this process; repository writes remain blocked. |
+
+The backend performs one bounded Gemini check at startup when a key is configured. It verifies model availability and a real `add` tool receipt with the same implementation as `npm run check:gemini`. The endpoints don't trigger calls or consume quota. After fixing credentials or a transient outage, restart to recheck. HTTP errors use `{ "error": { "code", "message", "requestId" } }` and the server assigns the `X-Request-ID` header.
+
+For the optional Tirion probe, set `ARCHPILOT_TIRION_EXECUTABLE` to the absolute path of the trusted native Tirion binary, then run `npm.cmd run check:tirion`. The adapter never accepts request-supplied command arguments or workspaces. It starts in a disposable folder outside a discovered Git workspace, requires the shell sandbox, denies all tools and approval prompts, and validates both the JSON result envelope and its fixed output schema. It uses a fresh Tirion home by default and never forwards the general Omega provider key or personal profile paths. Native authentication uses a separate `ARCHPILOT_TIRION_GEMINI_API_KEY` through a fixed Google provider profile, or a separately provisioned and reviewed `ARCHPILOT_TIRION_WORKER_HOME` outside any checkout. Do not use or copy a personal Tirion profile. The worker's raw stdout and stderr never leave the adapter. `ARCHPILOT_TIRION_TIMEOUT_SECONDS` controls the timeout.
+
+### Step 4.1: Omega-to-Tirion worker diagnostic
+
+```powershell
+$env:ARCHPILOT_TIRION_EXECUTABLE = (Get-Command tirion.exe -CommandType Application).Source
+npm.cmd run check:omega-tirion
+```
+
+This opt-in diagnostic uses the same Gemini environment as `check:gemini`. The Omega SDK gives Gemini one fixed tool, `tirion_connectivity_probe`, which accepts only the connectivity job. The tool launches the original native adapter; it does not pass model-provided paths, prompts, CLI arguments, or credentials to Tirion. The adapter requires `result-json` with the fixed schema, no schema repair retries, one model request, fail-on-ask, and CLI and parent process timeouts. Success requires an actual SDK tool receipt and a validated worker result; an assistant answer alone is not evidence. The command prints only a status, the gate posture, and (on success) the tool name and Omega trace ID. It contacts both hosted providers and can consume quota. It does not change the backend's health or readiness behavior.
+
+A passing probe verifies the tool-free model path, **not** confinement for repository changes. There is no HTTP worker-launch route or repository-write override. See [Step 4.1 verification and recovery notes](docs/tirion-worker-verification.md) for the acceptance gates and observed blockers.
+
+### Step 4.2: Dedicated Docker worker
+
+The experimental Linux worker uses non-root, read-only containers and a network-disabled Tirion worker. Building it requires an independently reviewed installer SHA-256; the live worker and its synthetic edit diagnostic are not release-qualified. A separate model gateway receives the dedicated credential at runtime and exposes only the fixed Gemini model route over a Docker-managed Unix socket. The backend has no route to launch arbitrary work or write to the real checkout. See [Docker worker setup and independent PowerShell verification](docs/tirion-docker-worker.md).
+
+## Step 5: Read-only repository architecture mapping
+
+Approve an exact public GitHub repository or an absolute local Git checkout path at backend startup. Then use `POST /repository-scans` with the approved alias and a branch name or full commit SHA, and `GET /repository-scans/:scanId` for the Dart/Flutter inventory. The scan reads a Git commit, not uncommitted working-tree files, and does not send repository content to a model or launch Tirion. See the [operator guide](docs/repository-ingestion.md) for the exact PowerShell commands, security limits, and lexical analysis caveats.
+
+Docker Tirion configuration validation and sandbox doctor remain blocked. Step 5 does not depend on either check or change the worker. Production repository modifications remain disabled.
+
+## Step 6: Architecture Intelligence Engine
+
+For an approved scan, use `GET /repository-scans/:scanId/findings` to review confirmed structural violations separately from advisory recommendations, and `GET /repository-scans/:scanId/health` for score inputs and incomplete coverage. The [Step 6 operator guide](docs/architecture-intelligence.md) covers project policy, read-only evaluation of a real Flutter or Dart repository, commit comparison, and parsing limitations. Findings do not attribute code to AI.
+
+## Step 7: Durable Omega architecture reviews
+
+A native Omega workflow gives the Architecture Auditor, Refactoring Strategist, and Verification Guardian separate, schema-checked roles. The Fastify API exposes durable job status, recorded handoffs, and a morning report. Gemini receives only the explicitly approved evidence projection; Tirion tasks remain blocked drafts on the regular workflow. See the [Step 7 operator guide](docs/omega-architecture-workflow.md) for the synthetic live command, API approval, restart behavior, and request limits.
+
+## Step 8: Synthetic Tirion refactoring proposals
+
+The [Step 8 operator guide](docs/tirion-refactoring.md) describes the explicitly approved synthetic worker path. It uses tool-free Tirion output and rescans candidate edits without modifying the source repository. Read proposal status through the existing local API at `GET /architecture-workflows/:jobId/proposals`. No production application or behavior verification is automatic.
+
+## Step 9: Revision-bound SonarQube evidence
+
+The read-only SonarQube Cloud adapter binds a target's quality gate, maintainability metrics, and code-smell summary to the exact analyzed commit. It sends only sanitized aggregates to Omega. ArchPilot’s own `main` gate was read successfully through MCP; that does not verify an unpublished commit, a separate target, or a proposed patch. The app’s live exact-revision check still needs a scoped `SONAR_TOKEN` and a matching SonarQube analysis. Configure target bindings with `ARCHPILOT_SONAR_TARGETS` as shown in `.env.example`. To check ArchPilot’s own analyzed revision, run `node --env-file-if-exists=.env --import tsx scripts/check-sonar.ts <analyzed-commit-sha> main`.
+
+### Live verification status
+
+- **Omega + Gemini:** A genuine synthetic architecture review completed, with three validated handoffs. See the [sanitized receipt](docs/omega-live-receipt.json). This was a review, not a code-change or behavior verification run.
+- **Omega + Tirion:** The synthetic worker path and patch validation are covered by automated tests. The live probe stopped at `AUTH_UNAVAILABLE`; a dedicated worker key or reviewed worker profile is still required. Docker-based Tirion remains blocked. No live refactoring receipt or independently verified candidate is claimed.
+- **Step 10, overnight execution:** The [read-only scheduler](docs/nightly-shift.md) polls approved snapshots, resumes durable Omega checkpoints, and produces a morning report. It does not dispatch Tirion. The accelerated smoke uses test doubles; no six-hour qualification run has been completed. Production writes and automatic merging remain disabled.
+- **Production packaging:** The scaffold guard currently rejects the generated tool stubs. A reviewed source commit does not clear that release blocker.
 
 ## CI, tests, and SonarQube Cloud
 
@@ -60,13 +130,15 @@ npm.cmd ci
 npm.cmd run typecheck
 npm.cmd test
 npm.cmd run test:coverage
+npm.cmd run check:docker-entrypoints
+npm.cmd audit --audit-level=low
 ```
 
 On other shells, `npm` can replace `npm.cmd`. The Windows command shim avoids changing PowerShell execution policy. This TypeScript starter uses `tsx` and `noEmit`; type checking is its compile/build verification, with no separate distribution bundle. Type checking includes application code, scripts, tests, and Vitest configuration.
 
-Vitest and `@vitest/coverage-v8` are pinned to matching versions. Tests exercise actual generated tool bodies (including learning-hook rejection), tool/skill contract alignment, the real echo-runtime entrypoint, and the release guard's existing branches. No external connector is enabled. The release-guard tests use isolated file/environment doubles and restore the environment; they do not enable its override in CI.
+Vitest and `@vitest/coverage-v8` are pinned to matching versions. Tests exercise the generated tools, echo runtime, release guard, Fastify routes and logging, the Omega Gemini tool loop with fixture responses, and the Tirion adapter's process and isolation safeguards. Offline fixtures are not live integration evidence. The release-guard tests use isolated file/environment doubles and restore the environment; they do not enable its override in CI.
 
-`npm run test:coverage` reruns the suite with V8 instrumentation, cleans old reports, and writes genuine `coverage/lcov.info`, `coverage/coverage-summary.json`, and an HTML LCOV report under `coverage/lcov-report/`. Coverage includes all current executable first-party TypeScript: `quickstart.ts`, `tools.ts`, `skills.ts`, and `scripts/**/*.ts`, including unexecuted files in those paths. Tests and the test-runner configuration are not application coverage targets. If new application directories are added, extend `coverage.include`; do not omit source to improve percentages. Coverage output remains ignored by Git. No coverage exclusions or quality-gate relaxations are set in SonarQube.
+`npm run test:coverage` reruns the suite with V8 instrumentation, cleans old reports, and writes genuine `coverage/lcov.info`, `coverage/coverage-summary.json`, and an HTML LCOV report under `coverage/lcov-report/`. Coverage includes all current executable first-party TypeScript: `quickstart.ts`, `tools.ts`, `skills.ts`, `scripts/**/*.ts`, and `src/**/*.ts`, including unexecuted files in those paths. Tests and the test-runner configuration are not application coverage targets. If new application directories are added, extend `coverage.include`; do not omit source to improve percentages. Coverage output remains ignored by Git. No coverage exclusions or quality-gate relaxations are set in SonarQube.
 
 ### GitHub Actions configuration
 
@@ -162,7 +234,7 @@ The generated first-run report says Omega cannot enforce local `network: "none"`
 
 This step leaves `omega.agent.json` unchanged: `mode: "local"`, `network: "none"`, `inheritEnv: false`, the workspace root, timeout, and command allowlist are preserved. Do **not** switch to full network, disable the sandbox, or run the agent's commands directly to work around the refusal.
 
-The generated report also records that Docker did not answer during initialization. Before future shell-enabled execution, provision and verify an isolation backend that enforces the intended restrictions, such as an appropriately configured Docker sandbox, then review its effective filesystem, environment, and network policy. Backend migration is a separate, reviewed task; do not force-regenerate this edited scaffold or treat Docker availability alone as proof of confinement. Remote providers additionally require a review of data transfer and credentials and are not configured here.
+The generated report also records that Docker did not answer during initialization. Before future shell-enabled execution, provision and verify an isolation backend that enforces the intended restrictions, such as an appropriately configured Docker sandbox, then review its effective filesystem, environment, and network policy. Backend migration is a separate, reviewed task; do not force-regenerate this edited scaffold or treat Docker availability alone as proof of confinement. Before using any hosted provider for real agent requests, review data transfer and credentials. The optional Gemini check sends only fixed synthetic data and does not use the agent sandbox.
 
 The local generated first-run report and `AGENTS.md` may still contain generator-suggested full-network workarounds. They are retained as generated context, not approved security guidance; follow the restrictive posture documented here.
 

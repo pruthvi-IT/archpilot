@@ -41,6 +41,9 @@ jobs:
       - name: Type check the application, scripts, tests and configuration
         run: npm run typecheck
 
+      - name: Check container entrypoints with native Node type stripping
+        run: npm run check:docker-entrypoints
+
       - name: Run automated tests
         run: npm test
 

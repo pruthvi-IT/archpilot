@@ -14,7 +14,7 @@ coverage/
 .env.*
 *.env
 *.env.*
-!.env.example
+!/.env.example
 
 # Credentials, OAuth sessions, and private keys (at any depth)
 credentials/
@@ -46,6 +46,16 @@ oauth.*.json
 .npmrc
 .netrc
 
+# Tirion local configuration, credentials and worker state; portable Docker settings stay tracked
+.tirion/
+.tirion-*/
+tirion-home/
+tirion-worker-home/
+archpilot-tirion-*/
+archpilot-worker-profile/
+user-settings.toml
+local-settings.toml
+
 # Local databases, including SQLite journals and sidecars
 *.db
 *.db-*
@@ -58,6 +68,7 @@ oauth.*.json
 *.dump
 
 # Execution traces, logs, and local reports may contain sensitive inputs
+/runs/
 logs/
 traces/
 reports/
@@ -65,6 +76,10 @@ reports/
 *.log.*
 *.jsonl
 *.ndjson
+*.tgz
+morning-report*.json
+report-task.txt
+
 
 # Omega is local by default. Allow only the reviewed portable framework inputs.
 # First-run posture/evidence, workspace, memory, receipts, and releases stay local.

@@ -1,0 +1,72 @@
+name: archpilot-tirion
+
+x-restricted: &restricted
+  user: '1000:1000'
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  restart: 'no'
+  logging:
+    driver: none
+
+services:
+  worker:
+    <<: *restricted
+    image: archpilot-tirion-worker:local
+    build:
+      context: .
+      dockerfile: docker/tirion/Dockerfile
+      target: worker
+      args:
+        TIRION_INSTALLER_SHA256: ${ARCHPILOT_TIRION_INSTALLER_SHA256:-}
+    network_mode: none
+    cpus: 1.0
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 96
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+      - /workspace:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
+    volumes:
+      - type: volume
+        source: relay
+        target: /relay
+        read_only: true
+
+  gateway:
+    <<: *restricted
+    image: archpilot-tirion-gateway:local
+    build:
+      context: .
+      dockerfile: docker/tirion/Dockerfile
+      target: gateway
+    cpus: 0.5
+    mem_limit: 192m
+    memswap_limit: 192m
+    pids_limit: 32
+    volumes:
+      - type: volume
+        source: relay
+        target: /relay
+    secrets:
+      - worker_model_key
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          require('node:http').get({ socketPath: '/relay/model.sock', path: '/v1/models' },
+          res => { res.resume(); process.exitCode = res.statusCode === 200 ? 0 : 1; })
+          .on('error', () => { process.exitCode = 1; });
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  relay:
+
+secrets:
+  worker_model_key:
+    file: ${ARCHPILOT_TIRION_GATEWAY_KEY_FILE:-./worker-key-not-configured}

@@ -6,7 +6,7 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     coverage: {
       provider: "v8",
-      include: ["quickstart.ts", "tools.ts", "skills.ts", "scripts/**/*.ts"],
+      include: ["quickstart.ts", "tools.ts", "skills.ts", "scripts/**/*.ts", "src/**/*.ts"],
       reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
       clean: true

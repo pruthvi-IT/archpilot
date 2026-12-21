@@ -6,6 +6,7 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": [
       "node"
     ]
@@ -15,6 +16,7 @@
     "tools.ts",
     "skills.ts",
     "scripts/**/*.ts",
+    "src/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts"
   ]
