@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -79,7 +79,7 @@ it("accepts a separate profile and rejects personal or missing profiles before s
     await expect(runTirionWorker({ ...config, workerHome }, "probe", runner, env))
       .resolves.toMatchObject({ status: "verified" });
     const options = runner.mock.calls[0][2];
-    expect(options.env.TIRION_HOME).toBe(workerHome);
+    expect(await realpath(options.env.TIRION_HOME!)).toBe(await realpath(workerHome));
     expect(options.env.HOME).toBe(options.cwd);
   } finally {
     await rm(root, { recursive: true, force: true });

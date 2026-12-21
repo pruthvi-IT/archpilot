@@ -1,14 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { dartDirectives, pubspec } from "../src/architecture/dart.js";
 import { scanArchitecture } from "../src/architecture/service.js";
+import { localHead } from "../src/architecture/local.js";
 import { candidatePath, limits, validRevision } from "../src/architecture/snapshot.js";
 
 const gitName = process.platform === "win32" ? "git.exe" : "git";
@@ -109,6 +110,27 @@ it("scans through validated local HTTP routes without disclosing the approved pa
     expect((await app.inject({ url: "/repository-scans/00000000-0000-0000-0000-000000000000", headers })).statusCode).toBe(404);
   } finally { await app.close(); }
 }, 20_000);
+
+it("accepts the temporary-directory spelling and rejects a linked ancestor of the approved repository", async () => {
+  const canonical = await realpath(repo);
+  expect(await localHead(repo, "main")).toBe(commit);
+  expect(await localHead(canonical, "main")).toBe(commit);
+  const scratch = await mkdtemp(join(dirname(canonical), "archpilot-linked-ancestor-"));
+  const target = join(scratch, "target");
+  const nestedRepo = join(target, basename(canonical));
+  const link = join(scratch, "link");
+  try {
+    await mkdir(nestedRepo, { recursive: true });
+    await cp(join(canonical, ".git"), join(nestedRepo, ".git"), { recursive: true });
+    expect(await localHead(nestedRepo, "main")).toBe(commit);
+    await symlink(target, link, process.platform === "win32" ? "junction" : "dir");
+    const linkedRepo = join(link, basename(canonical));
+    expect(await realpath(linkedRepo)).toBe(await realpath(nestedRepo));
+    await expect(localHead(linkedRepo, "main")).rejects.toMatchObject({ code: "UNSUPPORTED_REPOSITORY" });
+    await expect(scanArchitecture("shop", { kind: "local", path: linkedRepo }, commit, { gitExecutable }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED_REPOSITORY" });
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
 
 it("reads plumbing without loading the original Git configuration", async () => {
   const config = join(repo, ".git", "config");

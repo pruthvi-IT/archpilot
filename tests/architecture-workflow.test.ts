@@ -53,7 +53,7 @@ it("runs three native Omega agent nodes, validates handoffs and exports only the
   expect(wire).not.toMatch(/private.{0,12}canary|lib\/presentation|fixture-key|example\/|a{40}/);
   expect(wire).toMatch(/AP00[12]/);
   expect(await readFile(join(root, "events.jsonl"), "utf8")).not.toMatch(/fixture-key|private|do-not-store/);
-});
+}, 15_000); // Hosted Windows exceeded 5s for the retry and three durable agent handoffs.
 
 it("does not trust malformed strategist output and never starts the Guardian for it", async () => {
   const result = await run(modelFixture({ malformed: true }));

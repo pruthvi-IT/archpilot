@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { assertBlob, limits, ScanError, shaPattern, validRevision, validateTree, type Entry, type OpenSnapshot } from "./snapshot.js";
 
@@ -12,11 +12,24 @@ const objectBytesLimit = 512 * 1024 * 1024;
 const packName = /^pack-[a-f0-9]{40}\.(?:pack|idx|rev|bitmap|mtimes|keep)$/;
 
 async function trustedDirectory(path: string) {
-  const info = await lstat(path);
-  const canonical = await realpath(path);
-  const expected = resolve(path);
-  if (!info.isDirectory() || (process.platform === "win32" ? canonical.toLowerCase() !== expected.toLowerCase() : canonical !== expected)) {
-    throw new ScanError("UNSUPPORTED_REPOSITORY");
+  let expected = resolve(path);
+  if (!(await lstat(expected)).isDirectory()) throw new ScanError("UNSUPPORTED_REPOSITORY");
+  const canonical = await realpath(expected);
+  if (process.platform !== "win32") {
+    if (canonical !== expected) throw new ScanError("UNSUPPORTED_REPOSITORY");
+    return canonical;
+  }
+
+  // Windows realpath expands DOS short names, including aliases in the runner's TEMP path.
+  // Walk only the differing prefix, refusing junctions/symlinks and ancestry redirects.
+  let actual = canonical;
+  while (actual.toLowerCase() !== expected.toLowerCase()) {
+    const parent = dirname(expected);
+    if (parent === expected || !(await lstat(parent)).isDirectory()) throw new ScanError("UNSUPPORTED_REPOSITORY");
+    const actualParent = await realpath(parent);
+    if (dirname(actual).toLowerCase() !== actualParent.toLowerCase()) throw new ScanError("UNSUPPORTED_REPOSITORY");
+    expected = parent;
+    actual = actualParent;
   }
   return canonical;
 }
