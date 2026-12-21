@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { classify, dartDirectives, layers, packageName, pubspec, type DartProject, type DirectiveLocation } from "./dart.js";
+import { compareLabels } from "./order.js";
 import { candidatePath, limits, looksSensitive, safePath, ScanError, type Entry, type Snapshot } from "./snapshot.js";
 
 export const warningCodes = ["UNSAFE_OR_EXCLUDED", "NON_REGULAR_SOURCE", "OVERSIZED_FILE", "REDACTED_SOURCE", "NON_TEXT_SOURCE",
@@ -163,8 +164,8 @@ export async function mapSnapshot(snapshot: Snapshot, signal: AbortSignal, obser
     feature.layers.add(file.layer);
     features.set(id, feature);
   }
-  return { projects, features: [...features.values()].map(feature => ({ ...feature, layers: [...feature.layers].sort() })),
-    layerDistribution: distribution, graph: { files, edges }, externalPackages: [...external.values()].sort((a, b) => a.name.localeCompare(b.name)),
+  return { projects, features: [...features.values()].map(feature => ({ ...feature, layers: [...feature.layers].sort(compareLabels) })),
+    layerDistribution: distribution, graph: { files, edges }, externalPackages: [...external.values()].sort((a, b) => compareLabels(a.name, b.name)),
     unclassifiedFiles: files.filter(file => file.layer === "unclassified").map(file => file.path),
     warnings: [...warnings].map(([code, count]) => ({ code, count })),
     counts: { treeEntries: snapshot.entries.length, files: files.length, dependencies: edges.length, directives: directiveCount,

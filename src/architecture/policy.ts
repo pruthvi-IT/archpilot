@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { layers, packageName, type Layer } from "./dart.js";
+import { compareStableKeys } from "./order.js";
 import { defaultThresholds, ruleIds, rules, severities, type RuleId, type Severity, type Thresholds } from "./rules.js";
 import { looksSensitive, safePath } from "./snapshot.js";
 
@@ -91,7 +92,8 @@ export function parsePolicy(raw: unknown): Policy {
   const settingOr = (source: Record<string, unknown>, key: string, fallback: unknown) => Object.hasOwn(source, key) ? source[key] : fallback;
   const layerOverrides = record(settingOr(item, "allowedLayers", {}), layers);
   const allowedLayers = {} as Policy["allowedLayers"];
-  for (const layer of layers) allowedLayers[layer] = [...new Set(list(settingOr(layerOverrides, layer, defaultLayers[layer]), value => select(value, layers)))].sort();
+  // Keep the canonical v1 policy order; its digest participates in workflow identity.
+  for (const layer of layers) allowedLayers[layer] = [...new Set(list(settingOr(layerOverrides, layer, defaultLayers[layer]), value => select(value, layers)))].sort(compareStableKeys);
   const thresholds = { ...defaultThresholds };
   const thresholdKeys = Object.keys(thresholds) as (keyof Thresholds)[];
   const overrides = record(settingOr(item, "thresholds", {}), thresholdKeys);
@@ -116,7 +118,7 @@ export function parsePolicy(raw: unknown): Policy {
     infrastructurePackages: [...new Set(list(settingOr(item, "infrastructurePackages", defaultPackages), value => {
       if (typeof value !== "string" || !packageName.test(value) || looksSensitive(value)) throw schemaError();
       return value;
-    }))].sort() };
+    }))].sort(compareStableKeys) };
   return { ...content, id: createHash("sha256").update("archpilot-policy-v1\0" + JSON.stringify(content)).digest("hex") };
 }
 

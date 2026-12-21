@@ -4,6 +4,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { cycles } from "../src/architecture/cycles.js";
 import { architectureIntelligence } from "../src/architecture/intelligence.js";
 import { mapSnapshot } from "../src/architecture/inventory.js";
 import { parsePolicy } from "../src/architecture/policy.js";
@@ -167,6 +168,47 @@ it("does not infer cycles from part pairs or conditional alternatives, but repor
   expect(result.findings.filter(finding => finding.ruleId === "AP004")).toMatchObject([{ evidence: { observed: 2 } }]);
   expect(result.findings.filter(finding => finding.ruleId === "AP005")).toMatchObject([{ path: "lib/features/beta/domain/b.dart" }]);
   expect(result.health.coverage.conditionalRelationships).toBe(2);
+});
+
+it("collates SCC labels without moving the witness origin, including collation ties", () => {
+  const first = { from: "Zeta", to: "é", evidence: "first" };
+  const second = { from: "é", to: "e\u0301", evidence: "second" };
+  const third = { from: "e\u0301", to: "Zeta", evidence: "third" };
+  const expected = [{ component: ["e\u0301", "é", "Zeta"], witness: ["first", "second", "third"] }];
+  expect(cycles([first, second, third])).toEqual(expected);
+  expect(cycles([third, second, first])).toEqual(expected);
+});
+
+it("keeps v1 file and feature cycle fingerprints, witnesses and score for mixed-case paths", async () => {
+  const upper = "lib/features/Zeta/domain/a.dart";
+  const lower = "lib/features/alpha/domain/b.dart";
+  const { findings, health } = await analyze({
+    [lower]: "import '../../Zeta/domain/a.dart';",
+    [upper]: "import '../../alpha/domain/b.dart';",
+    "lib/core/standalone.dart": "class Standalone {}"
+  });
+  for (const [ruleId, fingerprint] of [
+    ["AP003", "e06c0373e888accc00dbd43dd22cd2718a0d03232f3f01cea07b0e73322f233a"],
+    ["AP004", "8d34e9239a158604f9210605bef79b463d41942f7a9cdaae3b2cae83782e699d"]
+  ]) {
+    const finding = findings.find(candidate => candidate.ruleId === ruleId);
+    expect(finding).toMatchObject({ fingerprint, path: upper, evidence: { observed: 2 } });
+    expect(finding?.relationships.map(({ from, to }) => [from, to])).toEqual([[upper, lower], [lower, upper]]);
+  }
+  expect(health).toMatchObject({ status: "complete", points: 24, score: 20 });
+});
+
+it("collates package labels without changing the persisted v1 policy identity", async () => {
+  const packageNames = ["a_b", "ab", "a0"];
+  const policy = parsePolicy({ infrastructurePackages: packageNames });
+  expect(policy.infrastructurePackages).toEqual(["a0", "a_b", "ab"]);
+  expect(policy.id).toBe("207462223e16f6d2a5045c7efee12928a42c04b69b2665a66fb00d34230a15ef");
+  const { inventory } = await analyze({
+    "pubspec.yaml": "name: demo\ndependencies:\n  ab: any\n  a0: any\n  a_b: any\n",
+    "lib/core/sample.dart": "class Sample {}"
+  });
+  expect(inventory.projects[0].declaredPackages).toEqual(["a_b", "a0", "ab"]);
+  expect(inventory.externalPackages.map(({ name }) => name)).toEqual(["a_b", "a0", "ab"]);
 });
 
 it("recognizes widget imports and ranges conservatively and never treats comments, strings or abstract contracts as evidence", async () => {

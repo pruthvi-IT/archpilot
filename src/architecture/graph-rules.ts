@@ -1,5 +1,6 @@
 import { cycles, type Arc } from "./cycles.js";
 import type { Relationship, SourceFile } from "./inventory.js";
+import { compareStableKeys } from "./order.js";
 import { matchesPath, type Policy, type Role } from "./policy.js";
 import type { RuleId } from "./rules.js";
 import type { Emit } from "./results.js";
@@ -70,8 +71,10 @@ export function graphRules(policy: Policy, files: Map<string, AnalyzedFile>, rel
     if (!policy.settings[id].enabled) return;
     for (const { component, witness } of cycles(arcs)) {
       const first = witness[0];
-      emit(id, first.from, first.range, component, { detail, observed: component.length }, witness,
-        id === "AP004" ? component[0] : first.from);
+      // The v1 fingerprint hashes the ordered anchor and, for AP004, the first feature key.
+      const anchor = [...component].sort(compareStableKeys);
+      emit(id, first.from, first.range, anchor, { detail, observed: component.length }, witness,
+        id === "AP004" ? anchor[0] : first.from);
     }
   }
 }

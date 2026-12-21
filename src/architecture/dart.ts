@@ -1,4 +1,5 @@
 import { isMap, isScalar, parseDocument } from "yaml";
+import { compareLabels } from "./order.js";
 
 export const packageName = /^[a-z][a-z0-9_]{0,63}$/;
 export type DartProject = { name: string; kind: "flutter" | "dart"; root: string; declaredPackages: string[] };
@@ -25,7 +26,7 @@ export function pubspec(text: string, root: string): DartProject | undefined {
         names.add(pair.key.value);
       }
     }
-    return { name, kind: flutter ? "flutter" : "dart", root, declaredPackages: [...names].sort() };
+    return { name, kind: flutter ? "flutter" : "dart", root, declaredPackages: [...names].sort(compareLabels) };
   } catch { return; }
 }
 

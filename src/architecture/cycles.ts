@@ -1,3 +1,5 @@
+import { compareLabels, compareStableKeys } from "./order.js";
+
 // A deterministic Tarjan traversal over the bounded snapshot graph. One witness
 // per strongly connected component avoids enumerating exponentially many cycles.
 export type Arc<T> = { from: string; to: string; evidence: T };
@@ -35,13 +37,14 @@ export function cycles<T>(arcs: readonly Arc<T>[]) {
       active.delete(member);
       component.push(member);
     } while (member !== node);
-    component.sort();
+    component.sort(compareLabels);
     if (component.length === 1 && !outgoing.get(node)!.some(edge => edge.to === node)) return;
     result.push({ component, witness: witnessFrom(component) });
   }
 
   function witnessFrom(component: string[]) {
-    const first = component[0];
+    // Preserve the v1 witness origin even when label collation moves it.
+    const first = component.reduce((least, member) => compareStableKeys(member, least) < 0 ? member : least);
     const members = new Set(component);
     const seen = new Set([first]);
     const parents = new Map<string, Arc<T>>();
@@ -66,6 +69,6 @@ export function cycles<T>(arcs: readonly Arc<T>[]) {
     throw new Error("Cycle witness missing.");
   }
 
-  for (const node of [...outgoing.keys()].sort()) if (!indexes.has(node)) visit(node);
+  for (const node of [...outgoing.keys()].sort(compareStableKeys)) if (!indexes.has(node)) visit(node);
   return result;
 }
