@@ -102,12 +102,27 @@ it("bounds reference failures and does not dispatch a model for an unavailable s
   const request = vi.fn(modelFixture());
   const workflow = new ArchitectureWorkflows(config, { request });
   const head = vi.fn().mockRejectedValue(new Error("must not leak upstream body"));
-  const runner = new ShiftRunner(config, { ...branch, durationMs: 350, pollMs: 20 }, { workflow, head });
+  const runner = new ShiftRunner(config, { ...branch, durationMs: 12_000, pollMs: 20 }, { workflow, head });
+  const stop = new AbortController();
+  const running = runner.run(stop.signal);
   try {
-    const result = await runner.run(new AbortController().signal);
-    expect(result?.events).toContainEqual(expect.objectContaining({ kind: "snapshot.head_retry_limit" }));
+    await vi.waitFor(() => {
+      const events = runner.status()?.events ?? [];
+      const limit = events.findIndex(event => event.kind === "snapshot.head_retry_limit");
+      expect(limit).toBeGreaterThanOrEqual(0);
+      expect(events.slice(limit + 1).filter(event => event.kind === "shift.poll").length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 10_000 });
+    stop.abort();
+    const result = await running;
+    expect(result?.state).toBe("paused");
     expect(head).toHaveBeenCalledTimes(2);
     expect(request).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain("must not leak");
-  } finally { runner.close(); await workflow.close(); await rm(root, { recursive: true, force: true }); }
+  } finally {
+    stop.abort();
+    await running.catch(() => undefined);
+    runner.close();
+    await workflow.close();
+    await rm(root, { recursive: true, force: true });
+  }
 }, 15_000);
