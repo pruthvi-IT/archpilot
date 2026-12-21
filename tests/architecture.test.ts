@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -140,6 +140,23 @@ it("reads plumbing without loading the original Git configuration", async () => 
   finally { await writeFile(config, original); }
 }, 15_000);
 
+it("rejects corrupted local Git object data even when its replacement has the original size", async () => {
+  const oid = git("rev-parse", `${commit}:pubspec.yaml`);
+  const object = join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+  const original = await readFile(object);
+  const mode = (await stat(object)).mode & 0o777;
+  const size = Number(git("cat-file", "-s", oid));
+  const damaged = deflateSync(Buffer.concat([Buffer.from(`blob ${size}\0`), Buffer.alloc(size, 0x20)]));
+  await chmod(object, 0o600);
+  try {
+    await writeFile(object, damaged);
+    await expect(localScan(commit)).rejects.toMatchObject({ code: "SOURCE_UNAVAILABLE" });
+  } finally {
+    await writeFile(object, original);
+    await chmod(object, mode);
+  }
+}, 15_000);
+
 it("rejects concurrent scans and permits a later scan after failure", async () => {
   const config = loadConfig({ ARCHPILOT_LOG_LEVEL: "silent", ARCHPILOT_APPROVED_REPOSITORIES: JSON.stringify({ shop: remote }) });
   let rejectScan!: (reason: Error) => void;
@@ -192,29 +209,35 @@ it("filters sensitive and generated paths and lexes directives without executing
 const ghCommit = "a".repeat(40);
 const ghTree = "b".repeat(40);
 const remote = { kind: "github", slug: "Example/shop" } as const;
-const gitHash = (text: string) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
-function githubFixture({ privateRepo = false, truncated = false, badBlob = false } = {}) {
-  const manifests = { "pubspec.yaml": "name: sample\n", "lib/main.dart": "import 'dart:async';\nvoid main() {}\n" };
+function githubFixture({ privateRepo = false, truncated = false, blobFields = {} }: {
+  privateRepo?: boolean; truncated?: boolean; blobFields?: Record<string, unknown>;
+} = {}) {
+  const manifests = [
+    { path: "pubspec.yaml", sha: "c".repeat(40), body: "name: sample\n" },
+    { path: "lib/main.dart", sha: "d".repeat(40), body: "import 'dart:async';\nvoid main() {}\n" }
+  ];
   const request = vi.fn<typeof fetch>().mockImplementation(async url => {
     const { hostname, pathname, search } = new URL(String(url));
-    if (hostname === "raw.githubusercontent.com") {
-      const prefix = `/Example/shop/${ghCommit}/`;
-      expect(pathname.startsWith(prefix)).toBe(true);
-      return new Response(badBlob ? "wrong bytes" : manifests[pathname.slice(prefix.length) as keyof typeof manifests]);
-    }
     expect(hostname).toBe("api.github.com");
+    expect(pathname.startsWith("/repos/Example/shop")).toBe(true);
     const suffix = pathname.slice("/repos/Example/shop".length);
     if (!suffix) return Response.json({ private: privateRepo, visibility: privateRepo ? "private" : "public", full_name: "Example/shop" });
     if (suffix === "/git/ref/heads/release/v1") return Response.json({ ref: "refs/heads/release/v1", object: { type: "commit", sha: ghCommit } });
     if (suffix === `/git/commits/${ghCommit}`) return Response.json({ sha: ghCommit, tree: { sha: ghTree } });
     if (suffix === `/git/trees/${ghTree}` && search === "?recursive=1") return Response.json({ sha: ghTree, truncated,
-      tree: Object.entries(manifests).map(([path, body]) => ({ path, type: "blob", mode: "100644", sha: gitHash(body), size: Buffer.byteLength(body) })) });
+      tree: manifests.map(({ path, sha, body }) => ({ path, type: "blob", mode: "100644", sha, size: Buffer.byteLength(body) })) });
+    const blob = manifests.find(({ sha }) => suffix === `/git/blobs/${sha}`);
+    if (blob) {
+      const encoded = Buffer.from(blob.body).toString("base64");
+      return Response.json({ sha: blob.sha, size: Buffer.byteLength(blob.body), encoding: "base64",
+        content: `${encoded.slice(0, 8)}\r\n${encoded.slice(8)}\n`, ...blobFields });
+    }
     return new Response(null, { status: 404 });
   });
   return request;
 }
 
-it("takes only a public GitHub branch, then fetches verified bytes by immutable commit with no credentials or redirects", async () => {
+it("takes only a public GitHub branch, then fetches the pinned tree's blob IDs without credentials or redirects", async () => {
   const request = githubFixture();
   const result = await scanArchitecture("shop", remote, "release/v1", { request });
   expect(result.repository).toMatchObject({ identity: "github.com/example/shop", commit: ghCommit });
@@ -227,8 +250,22 @@ it("takes only a public GitHub branch, then fetches verified bytes by immutable 
 });
 
 it.each([[{ privateRepo: true }, "UNSUPPORTED_REPOSITORY"], [{ truncated: true }, "SCAN_LIMIT"],
-  [{ badBlob: true }, "SOURCE_UNAVAILABLE"]] as const)("fails closed on unsupported GitHub snapshots", async (fixture, code) => {
+  [{ blobFields: { sha: "e".repeat(40) } }, "SOURCE_UNAVAILABLE"],
+  [{ blobFields: { size: -1 } }, "SOURCE_UNAVAILABLE"],
+  [{ blobFields: { encoding: "utf-8" } }, "SOURCE_UNAVAILABLE"],
+  [{ blobFields: { content: "bm90IGEgYmxvYg==\u0021" } }, "SOURCE_UNAVAILABLE"],
+  [{ blobFields: { content: "eA==" } }, "SOURCE_UNAVAILABLE"],
+  [{ blobFields: { content: "A".repeat(4096) } }, "SCAN_LIMIT"]] as const)("fails closed on unsupported GitHub snapshots", async (fixture, code) => {
   await expect(scanArchitecture("shop", remote, "release/v1", { request: githubFixture(fixture) })).rejects.toMatchObject({ code });
+});
+
+it("accepts a normal absolute local path but rejects network roots and embedded controls", () => {
+  const parse = (path: string) => loadConfig({ ARCHPILOT_REPOSITORY_GIT_EXECUTABLE: gitExecutable,
+    ARCHPILOT_APPROVED_REPOSITORIES: JSON.stringify({ shop: { kind: "local", path } }) });
+  expect(parse(repo).architecture.sources.get("shop")).toEqual({ kind: "local", path: repo });
+  for (const path of ["//server/share", "\\\\server\\share", `${repo}\nchild`, `${repo}\0child`]) {
+    expect(() => parse(path)).toThrow("ARCHPILOT_APPROVED_REPOSITORIES");
+  }
 });
 
 it("rejects non-approved origins in config and does not follow an HTTP redirect", async () => {

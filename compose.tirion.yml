@@ -26,7 +26,8 @@ services:
     memswap_limit: 768m
     pids_limit: 96
     tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
+      - /worker-state:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
       - /workspace:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
     volumes:
       - type: volume

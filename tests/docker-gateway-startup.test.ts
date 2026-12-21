@@ -1,3 +1,4 @@
+import { closeSync, openSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -48,6 +49,21 @@ it.each([["EACCES", "SECRET_UNREADABLE"], ["EPERM", "SECRET_UNREADABLE"], ["EIO"
   expect(() => readGatewayCredential("sensitive-fixture-path", () => { throw osError(errno); }))
     .toThrow(new RegExp(`^Gateway: ${outcome}$`));
   expect(gatewayErrorCode(osError(errno))).toBe("GATEWAY_STARTUP_FAILED");
+});
+
+it("preserves the primary credential failure and fails closed on a standalone close failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "archpilot-relay-close-"));
+  const file = join(root, "synthetic.txt");
+  const close = vi.fn((fd: number) => { closeSync(fd); throw osError("EIO"); });
+  try {
+    await writeFile(file, "bad");
+    expect(() => readGatewayCredential(file, openSync, close)).toThrow(/^Gateway: SECRET_INVALID_FORMAT$/);
+    await writeFile(file, aqFixture);
+    expect(() => readGatewayCredential(file, openSync, close)).toThrow(/^Gateway: SECRET_READ_FAILED$/);
+    expect(close).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("can start with no pre-existing socket and removes only a confirmed stale, owned socket", async () => {

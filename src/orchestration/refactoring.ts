@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -154,8 +153,7 @@ async function materialize(base: Snapshot, files: ReadonlyMap<string, string>, p
     const entries = base.entries.map(entry => {
       const text = files.get(entry.path);
       if (text === undefined) return entry;
-      const blob = Buffer.from(text);
-      return { ...entry, size: blob.length, oid: createHash("sha1").update(`blob ${blob.length}\0`).update(blob).digest("hex") };
+      return { ...entry, size: Buffer.byteLength(text), oid: `overlay:${sourceDigest(text)}` };
     });
     for (const [path, text] of files) {
       signal.throwIfAborted();
@@ -163,7 +161,12 @@ async function materialize(base: Snapshot, files: ReadonlyMap<string, string>, p
       await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
       await writeFile(destination, text, { flag: "wx", mode: 0o600 });
     }
-    return await analyze({ commit: base.commit, entries, read: entry => files.has(entry.path) ?
-      readFile(join(root, ...entry.path.split("/"))) : base.read(entry) }, policy, signal);
+    return await analyze({ commit: base.commit, entries, async read(entry) {
+      const text = files.get(entry.path);
+      if (text === undefined) return base.read(entry);
+      const blob = await readFile(join(root, ...entry.path.split("/")));
+      if (!blob.equals(Buffer.from(text))) throw new ProposalError("STALE_SNAPSHOT");
+      return blob;
+    } }, policy, signal);
   } finally { await rm(root, { recursive: true, force: true }); }
 }

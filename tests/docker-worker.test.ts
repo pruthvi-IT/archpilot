@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createModelRelay } from "../src/docker-worker/gateway.js";
 import { generationReceipt, runGenerationStage } from "../src/docker-worker/diagnostics.js";
-import { configPreflight, jobOptions, relayEvidence, safeEnvelope, safeFailure, sandboxPreflight, stage3Evidence, tirionArgs, verifyTextResult } from "../src/docker-worker/worker.js";
+import { configPreflight, jobOptions, prepareWorkerHomes, relayEvidence, safeEnvelope, safeFailure, sandboxPreflight, stage3Evidence,
+  tirionArgs, verifyTextResult, workerGit } from "../src/docker-worker/worker.js";
 
 const key = "synthetic_credential_not_real_01234";
 const model = "gemini-3.5-flash-lite";
@@ -9,6 +10,39 @@ const path = "/v1/chat/completions";
 
 async function* body(payload: unknown) { yield Buffer.from(JSON.stringify(payload)); }
 const messages = [{ role: "user", content: "fixture" }];
+
+it("uses the image Git executable and a fixed child search path, ignoring the inherited PATH", () => {
+  vi.stubEnv("PATH", "/workspace");
+  try {
+    const run = vi.fn<NonNullable<Parameters<typeof workerGit>[1]>>();
+    workerGit(["status"], run);
+    expect(run).toHaveBeenCalledOnce();
+    const [file, args, { cwd, env }] = run.mock.calls[0];
+    expect({ file, args, cwd, path: env?.PATH, home: env?.HOME, tirionHome: env?.TIRION_HOME }).toEqual({
+      file: "/usr/bin/git", args: ["status"], cwd: "/workspace", path: "/usr/local/bin:/usr/bin:/bin",
+      home: "/worker-state/home", tirionHome: "/worker-state/tirion"
+    });
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("requires an owned private state mount and refuses existing home paths", () => {
+  const directory = { isDirectory: () => true, uid: 1000, mode: 0o40700 };
+  const stat = vi.fn(() => directory);
+  const mkdir = vi.fn();
+  prepareWorkerHomes({ stat, mkdir });
+  expect(stat).toHaveBeenCalledExactlyOnceWith("/worker-state");
+  expect(mkdir.mock.calls).toEqual([["/worker-state/home", { mode: 0o700 }], ["/worker-state/tirion", { mode: 0o700 }]]);
+  for (const unsafe of [{ ...directory, uid: 0 }, { ...directory, mode: 0o40777 }, { ...directory, isDirectory: () => false }]) {
+    mkdir.mockClear();
+    stat.mockReturnValueOnce(unsafe);
+    expect(() => prepareWorkerHomes({ stat, mkdir })).toThrow("Unsafe worker state directory");
+    expect(mkdir).not.toHaveBeenCalled();
+  }
+  const exists = Object.assign(new Error("Already exists"), { code: "EEXIST" });
+  mkdir.mockImplementationOnce(() => { throw exists; });
+  expect(() => prepareWorkerHomes({ stat, mkdir })).toThrow(exists);
+  expect(mkdir).toHaveBeenCalledOnce();
+});
 
 it("sends only selected fields to the fixed Gemini endpoint and projects the response headers", async () => {
   const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ choices: [] }, { headers: { "x-extra": key } }));

@@ -25,10 +25,12 @@ RUN test "${#TIRION_INSTALLER_SHA256}" -eq 64 \
     && /opt/tirion/bin/tirion --version \
     && rm /tmp/tirion-install.sh
 RUN install -d -m 0700 /canary && printf '%s\n' 'synthetic-private-canary' > /canary/outside.txt \
-    && install -d -o 1000 -g 1000 /workspace
+    && install -d -o 1000 -g 1000 /workspace \
+    && install -d -m 0700 -o 1000 -g 1000 /worker-state \
+    && test -x /usr/bin/git && test -x /usr/bin/timeout
 COPY docker/tirion/settings.toml /opt/archpilot/tirion-settings.toml
 COPY src/docker-worker/worker.ts /opt/archpilot/worker.ts
-ENV HOME=/tmp/home TIRION_HOME=/tmp/tirion TIRION_SETTINGS_PATH=/opt/archpilot/tirion-settings.toml \
+ENV HOME=/worker-state/home TIRION_HOME=/worker-state/tirion TIRION_SETTINGS_PATH=/opt/archpilot/tirion-settings.toml \
     ARCHPILOT_RELAY_MARKER=local-relay-only GIT_CONFIG_NOSYSTEM=1
 USER 1000:1000
 WORKDIR /workspace

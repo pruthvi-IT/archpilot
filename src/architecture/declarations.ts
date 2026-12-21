@@ -78,14 +78,14 @@ export function measure(text: string, line: (offset: number) => number, duplicat
       let parameters: number | undefined, getter: number | undefined;
       let arrow = false, assignment = false, skippedSyntax = false;
       let end = first;
-      for (; end < limit; end++) {
+      while (end < limit) {
         const token = at(end);
         if (token === ";" || (token === "{" && !assignment && !arrow)) break;
         if (token === "=") assignment = true;
         if (token === "=>") arrow = true;
         if (token === "(" && parameters === undefined && !assignment && !arrow) parameters = end;
         if (token === "get" && identifier.test(at(end + 1)) && !assignment && !arrow) getter = end;
-        if (pairs.has(end)) end = pairs.get(end)!;
+        end = (pairs.get(end) ?? end) + 1;
       }
       if (end >= limit) { result.status = "partial"; break; }
       const close = pairs.get(end) ?? end;

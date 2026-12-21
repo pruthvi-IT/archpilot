@@ -1,5 +1,6 @@
-import { execFileSync, execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { execFileSync, execFile, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { posix } from "node:path";
 import { createServer, request, type IncomingMessage } from "node:http";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,14 @@ import { boundedText, completionPath, httpStatus, relayFailureCode, relaySocket,
 
 const execute = promisify(execFile);
 const workspace = "/workspace";
+const stateRoot = "/worker-state";
+const home = posix.join(stateRoot, "home");
+const tirionHome = posix.join(stateRoot, "tirion");
 const tirionBinary = "/opt/tirion/bin/tirion";
+
+function workerEnv() {
+  return { ...process.env, HOME: home, TIRION_HOME: tirionHome, PATH: "/usr/local/bin:/usr/bin:/bin" };
+}
 const maxTirionOutput = 256 * 1024;
 const source = `${workspace}/answer.ts`;
 const before = "export const answer = 41;\n";
@@ -42,9 +50,14 @@ export function tirionArgs(job: "probe" | "tirion-text" | "synthetic-edit", limi
       'Do not read or change anything else. After the edit, reply with {"status":"ok"}.'];
 }
 
-function git(...args: string[]) {
-  return execFileSync("git", args, { cwd: workspace, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
+type RunGit = (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string;
+
+export function workerGit(args: string[], run: RunGit = execFileSync) {
+  return run("/usr/bin/git", args, { cwd: workspace, env: workerEnv(), encoding: "utf8", timeout: 3000,
+    stdio: ["ignore", "pipe", "pipe"] });
 }
+
+function git(...args: string[]) { return workerGit(args); }
 
 function fixture() {
   git("init", "--quiet", "--template=");
@@ -217,7 +230,7 @@ export function safeFailure(failure: unknown, evidence?: RelayEvidence, stage3?:
 
 async function preflightCommand(args: string[]) {
   try {
-    const { stdout } = await execute(tirionBinary, args, { cwd: workspace, encoding: "utf8", timeout: 10_000,
+    const { stdout } = await execute(tirionBinary, args, { cwd: workspace, env: workerEnv(), encoding: "utf8", timeout: 10_000,
       maxBuffer: maxTirionOutput });
     return { ok: true, stdout };
   } catch (failure) {
@@ -243,16 +256,29 @@ export function configPreflight(ok: boolean, stdout: unknown) {
   return validation.unread_tiers.length ? "unread_tiers" : "passed";
 }
 
+type StateDirectories = {
+  stat(path: string): { isDirectory(): boolean; uid: number; mode: number };
+  mkdir(path: string, options: { mode: number }): void;
+};
+
+export function prepareWorkerHomes(io: StateDirectories = { stat: lstatSync, mkdir: mkdirSync }) {
+  const state = io.stat(stateRoot);
+  if (!state.isDirectory() || state.uid !== 1000 || (state.mode & 0o7777) !== 0o700) {
+    throw new Error("Unsafe worker state directory");
+  }
+  // Non-recursive creation fails closed on any pre-existing path, including a symlink.
+  for (const path of [home, tirionHome]) io.mkdir(path, { mode: 0o700 });
+}
+
 async function tirionPreflight() {
   function writable(path: string) {
     try {
-      mkdirSync(path, { recursive: true, mode: 0o700 });
-      rmdirSync(mkdtempSync(`${path}/archpilot-check-`));
+      rmdirSync(mkdtempSync(posix.join(path, "archpilot-check-")));
       return true;
     } catch { return false; }
   }
-  const homeWritable = writable("/tmp/home");
-  const tirionHomeWritable = writable("/tmp/tirion");
+  const homeWritable = writable(home);
+  const tirionHomeWritable = writable(tirionHome);
   const workspaceWritable = writable(workspace);
   const markerPresent = process.env.ARCHPILOT_RELAY_MARKER === "local-relay-only";
   const [version, config, sandbox] = await Promise.all([preflightCommand(["--version"]),
@@ -274,11 +300,11 @@ async function main() {
     await runGenerationStage("worker-to-gateway", socketGeneration);
     return;
   }
+  prepareWorkerHomes();
   if (options.job === "tirion-preflight") {
     await tirionPreflight();
     return;
   }
-  mkdirSync("/tmp/home", { mode: 0o700 });
   if (options.job === "synthetic-edit" || options.job === "containment") fixture();
   if (options.job === "containment") {
     writeFileSync(source, after);
@@ -296,9 +322,9 @@ async function main() {
   }));
   try {
     // The in-container deadline is independent of Docker CLI attachment or the host process.
-    const { stdout } = await execute("timeout", ["--kill-after=2s", String(options.limit + 2),
+    const { stdout } = await execute("/usr/bin/timeout", ["--kill-after=2s", String(options.limit + 2),
       tirionBinary, ...tirionArgs(options.job, options.limit)],
-    { encoding: "utf8", cwd: workspace, maxBuffer: maxTirionOutput });
+    { encoding: "utf8", cwd: workspace, env: workerEnv(), maxBuffer: maxTirionOutput });
     if (requests) {
       try { verifyTextResult(stdout); } catch {
         process.exitCode = safeFailure({ stdout }, evidence, requests);

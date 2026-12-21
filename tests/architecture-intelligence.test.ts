@@ -179,6 +179,12 @@ it("collates SCC labels without moving the witness origin, including collation t
   expect(cycles([third, second, first])).toEqual(expected);
 });
 
+it("emits only real cycles for empty, acyclic and self-loop components", () => {
+  expect(cycles([])).toEqual([]);
+  expect(cycles([{ from: "a", to: "b", evidence: "acyclic" }, { from: "b", to: "b", evidence: "self" }]))
+    .toEqual([{ component: ["b"], witness: ["self"] }]);
+});
+
 it("keeps v1 file and feature cycle fingerprints, witnesses and score for mixed-case paths", async () => {
   const upper = "lib/features/Zeta/domain/a.dart";
   const lower = "lib/features/alpha/domain/b.dart";
@@ -264,6 +270,28 @@ it("marks missing evidence separately, records exclusions and never returns secr
   expect(JSON.stringify(result)).not.toMatch(/canary|hidden\.dart|missing\.dart/);
   const empty = await analyze({ "lib/core/one.dart": "class One {}" }, { exclusions: [{ path: "lib", reason: "Review omitted during migration." }] });
   expect(empty.health).toMatchObject({ status: "incomplete", score: null, observedScore: null, reasons: ["NO_ANALYZED_FILES"] });
+});
+
+it("skips generated line comments, not marker text in code or outside the bounded prefix", async () => {
+  const { inventory } = await analyze({
+    "lib/core/generated_header.dart": "\r\n\t // gEnErAtEd CoDe\r\nclass Generated {}",
+    "lib/core/generated_later.dart": "// a note\n  // Do Not Modify\nclass GeneratedLater {}",
+    "lib/core/quoted.dart": "const message = ' // GENERATED CODE';\nclass Quoted {}",
+    "lib/core/beyond.dart": " ".repeat(512) + "// GENERATED CODE\nclass Beyond {}"
+  });
+  expect(inventory.graph.files.map(file => file.path)).toEqual(["lib/core/beyond.dart", "lib/core/quoted.dart"]);
+  expect(inventory.warnings).toEqual([{ code: "UNSAFE_OR_EXCLUDED", count: 2 }]);
+});
+
+it("skips nested field expressions and resumes measurement at the next declaration", async () => {
+  const { findings, health } = await analyze({ "lib/core/nested.dart": `class Nested {
+  final values = {'items': [1, 2, 3].map((item) { return item + 1; })};
+  int measure() {
+    return 2;
+  }
+}` }, { thresholds: { functionLines: 2 } });
+  expect(health.status).toBe("complete");
+  expect(findings).toMatchObject([{ ruleId: "AP009", range: { startLine: 3, endLine: 5 } }]);
 });
 
 it("has exact declaration thresholds and separates getters, setters, generic methods and local callbacks", async () => {

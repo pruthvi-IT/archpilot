@@ -1,11 +1,10 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { assertBlob, limits, ScanError, shaPattern, validRevision, validateTree, type Entry, type OpenSnapshot } from "./snapshot.js";
+import { limits, ScanError, shaPattern, validRevision, validateTree, type Entry, type OpenSnapshot } from "./snapshot.js";
 
 const exec = promisify(execFile);
 const objectBytesLimit = 512 * 1024 * 1024;
@@ -148,11 +147,18 @@ export function localSnapshot(path: string, gitExecutable: string): OpenSnapshot
       const env: NodeJS.ProcessEnv = { SystemRoot: process.env.SystemRoot, HOME: temporary, XDG_CONFIG_HOME: temporary,
         GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(temporary, "no-config"), GIT_OBJECT_DIRECTORY: objects,
         GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
-      const git = async (args: string[], maxBuffer: number) => {
+      const git = async (args: string[], maxBuffer: number, input?: Buffer) => {
         try {
-          return (await exec(gitExecutable, ["--git-dir", temporary, "-c", "core.commitGraph=false", ...args], {
+          const command = exec(gitExecutable, ["--git-dir", temporary, "-c", "core.commitGraph=false", ...args], {
             cwd: temporary, env, signal, timeout: 10_000, maxBuffer, encoding: "buffer", windowsHide: true
-          })).stdout;
+          });
+          const stdin = command.child.stdin;
+          if (stdin) {
+            // The process may close its pipe on early failure; the child result is authoritative.
+            stdin.on("error", () => undefined);
+            stdin.end(input);
+          }
+          return (await command).stdout;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new ScanError("SCAN_LIMIT");
           signal.throwIfAborted();
@@ -164,15 +170,20 @@ export function localSnapshot(path: string, gitExecutable: string): OpenSnapshot
         throw new ScanError("REVISION_NOT_FOUND");
       });
       if (type.toString().trim() !== "commit") throw new ScanError("REVISION_NOT_FOUND");
-      const rawCommit = await git(["cat-file", "commit", commit], limits.blob);
-      const verified = createHash("sha1").update(`commit ${rawCommit.length}\0`).update(rawCommit).digest("hex");
-      if (verified !== commit) throw new ScanError("SOURCE_UNAVAILABLE");
+      const verifyObject = async (kind: "commit" | "blob", oid: string, bytes: Buffer) => {
+        // Use the configured Git's native object verification for legacy Git IDs.
+        // No -w, filters, repository config, or application-level SHA-1 digest.
+        const computed = await git(["hash-object", "-t", kind, "--stdin", "--no-filters"], 256, bytes);
+        if (computed.toString("ascii").trim() !== oid) throw new ScanError("SOURCE_UNAVAILABLE");
+      };
+      await verifyObject("commit", commit, await git(["cat-file", "commit", commit], limits.blob));
       const entries = parseTree(await git(["ls-tree", "-rltz", "--full-tree", commit], limits.tree));
       return await use({ commit, entries, async read(entry) {
         if (!entry.regular || entry.size === undefined || !Number.isSafeInteger(entry.size) || entry.size > limits.blob ||
             !shaPattern.test(entry.oid)) throw new ScanError("SCAN_LIMIT");
         const blob = await git(["cat-file", "blob", entry.oid], limits.blob);
-        assertBlob(blob, entry);
+        if (blob.length !== entry.size) throw new ScanError("SOURCE_UNAVAILABLE");
+        await verifyObject("blob", entry.oid, blob);
         return blob;
       } });
     } finally { await rm(temporary, { recursive: true, force: true }); }

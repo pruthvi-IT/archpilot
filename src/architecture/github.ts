@@ -1,4 +1,4 @@
-import { assertBlob, candidatePath, limits, ScanError, shaPattern, slugPattern, validRevision, validateTree, type Entry,
+import { candidatePath, limits, ScanError, shaPattern, slugPattern, validRevision, validateTree, type Entry,
   type OpenSnapshot } from "./snapshot.js";
 
 async function readBounded(response: Response, cap: number) {
@@ -75,14 +75,18 @@ export function githubSnapshot(slug: string, request = globalThis.fetch): OpenSn
       return { path: entry.path, oid: entry.sha, regular, size: typeof size === "number" ? size : undefined };
     }));
     return use({ commit, entries, async read(entry) {
-      if (!entry.regular || entry.size === undefined || entry.size > limits.blob || !candidatePath(entry.path) || !shaPattern.test(entry.oid)) {
+      if (!entry.regular || entry.size === undefined || !Number.isSafeInteger(entry.size) || entry.size < 0 ||
+          entry.size > limits.blob || !candidatePath(entry.path) || !shaPattern.test(entry.oid)) {
         throw new ScanError("SCAN_LIMIT");
       }
-      const path = entry.path.split("/").map(encodeURIComponent).join("/");
-      const blob = await readBounded(await request(`https://raw.githubusercontent.com/${slug}/${commit}/${path}`, {
-        redirect: "error", signal, headers: { "User-Agent": "ArchPilot-read-only" }
-      }), limits.blob);
-      assertBlob(blob, entry);
+      // Fetch by the pinned tree's object ID from the same trusted GitHub API,
+      // not by a second host's path plus an application-computed legacy digest.
+      const response = await get(`/git/blobs/${entry.oid}`, 2 * entry.size + 2048, signal);
+      if (response?.sha !== entry.oid || response.size !== entry.size || response.encoding !== "base64" ||
+          typeof response.content !== "string") throw new ScanError("SOURCE_UNAVAILABLE");
+      const encoded = response.content.replaceAll(/\r?\n/g, "");
+      const blob = Buffer.from(encoded, "base64");
+      if (blob.length !== entry.size || blob.toString("base64") !== encoded) throw new ScanError("SOURCE_UNAVAILABLE");
       return blob;
     } });
   };

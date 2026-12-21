@@ -29,6 +29,15 @@ function lineLookup(text: string) {
 const sourceFolders = new Set(["lib", "bin", "test", "integration_test", "tool"]);
 const maxLabels = 2000;
 
+function hasGeneratedHeader(text: string) {
+  // Check actual line comments in the original bounded prefix. Indentation cannot
+  // cross a line boundary, and each matched comment is inspected once.
+  for (const [comment] of text.slice(0, 512).matchAll(/^[^\S\r\n\u2028\u2029]*\/\/[^\r\n]*/gm)) {
+    if (/GENERATED CODE|DO NOT MODIFY/i.test(comment)) return true;
+  }
+  return false;
+}
+
 async function textOf(snapshot: Snapshot, entry: Entry, warn: (code: Warning) => void,
   debit: (bytes: number) => void) {
   if (entry.size === undefined || entry.size > limits.blob) { warn("OVERSIZED_FILE"); return; }
@@ -39,7 +48,7 @@ async function textOf(snapshot: Snapshot, entry: Entry, warn: (code: Warning) =>
   catch { warn("NON_TEXT_SOURCE"); return; }
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) { warn("NON_TEXT_SOURCE"); return; }
   const sensitive = looksSensitive(text);
-  if (sensitive || (entry.path.endsWith(".dart") && /^\s*\/\/[^\r\n]*(?:GENERATED CODE|DO NOT MODIFY)/im.test(text.slice(0, 512)))) {
+  if (sensitive || (entry.path.endsWith(".dart") && hasGeneratedHeader(text))) {
     warn(sensitive ? "REDACTED_SOURCE" : "UNSAFE_OR_EXCLUDED");
     return;
   }

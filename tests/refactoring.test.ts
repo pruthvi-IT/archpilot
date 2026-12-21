@@ -55,9 +55,18 @@ it("evaluates isolated alternatives against the pinned fixture and rejects new c
   expect(result).toMatchObject({ status: "pending_verification", before: { status: "complete" }, selected: "alternative-2",
     alternatives: [{ status: "rejected", reason: "ARCHITECTURE_REGRESSION" }, { status: "architecture_passed", after: { confirmed: 0 } }],
     verification: "not_run" });
+  expect(result.alternatives?.[1]?.findingsAddressed).toContain(result.findingId);
   expect(await readFile(join(fixture.root, presentation), "utf8")).toBe(original);
   expect(JSON.stringify(result)).not.toContain("sourceEvidence");
-});
+}, 20_000);
+
+it("keeps a finding's identity when the overlay only moves its source lines", async () => {
+  const worker: typeof runTirionProposal = async (_, { input }) => ({ receipt, output: output(parseTask(input), [
+    alternative({ ...edit, after: `// Candidate explanation.\n${edit.before}` })
+  ]) });
+  await expect(evaluate(worker)).resolves.toMatchObject({ status: "rejected", selected: undefined,
+    alternatives: [{ status: "rejected", reason: "NO_TARGET_IMPROVEMENT", findingsAddressed: [], newConfirmed: [] }] });
+}, 20_000);
 
 it("compares two architecture-passing candidates deterministically and honors no change", async () => {
   const worker = (noChange: boolean): typeof runTirionProposal => async (_, { input }) => {

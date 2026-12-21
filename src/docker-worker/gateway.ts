@@ -45,8 +45,21 @@ function validateKey(key: string) {
   }
 }
 
-export function readGatewayCredential(path: string, open: (path: string, flags: number) => number = openSync) {
+function credentialReadError(error: unknown) {
+  if (error instanceof GatewayError) return error;
+  switch (osCode(error)) {
+    case "ENOENT": return new GatewayError("SECRET_MISSING");
+    case "EACCES":
+    case "EPERM": return new GatewayError("SECRET_UNREADABLE");
+    case "EISDIR": return new GatewayError("SECRET_NOT_FILE");
+    default: return new GatewayError("SECRET_READ_FAILED");
+  }
+}
+
+export function readGatewayCredential(path: string, open = openSync, close = closeSync) {
   let fd: number | undefined;
+  let outcome: { key: string } | { error: GatewayError };
+  let closeFailed = false;
   try {
     fd = open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) throw new GatewayError("SECRET_NOT_FILE");
@@ -61,21 +74,17 @@ export function readGatewayCredential(path: string, open: (path: string, flags: 
     if (used > secretFileLimit) throw new GatewayError("SECRET_INVALID_FORMAT");
     const key = buffer.toString("utf8", 0, used).trim();
     validateKey(key);
-    return key;
+    outcome = { key };
   } catch (error) {
-    if (error instanceof GatewayError) throw error;
-    switch (osCode(error)) {
-      case "ENOENT": throw new GatewayError("SECRET_MISSING");
-      case "EACCES":
-      case "EPERM": throw new GatewayError("SECRET_UNREADABLE");
-      case "EISDIR": throw new GatewayError("SECRET_NOT_FILE");
-      default: throw new GatewayError("SECRET_READ_FAILED");
-    }
+    outcome = { error: credentialReadError(error) };
   } finally {
     if (fd !== undefined) {
-      try { closeSync(fd); } catch { throw new GatewayError("SECRET_READ_FAILED"); }
+      try { close(fd); } catch { closeFailed = true; }
     }
   }
+  if ("error" in outcome) throw outcome.error;
+  if (closeFailed) throw new GatewayError("SECRET_READ_FAILED");
+  return outcome.key;
 }
 
 function textMessages(messages: unknown) {

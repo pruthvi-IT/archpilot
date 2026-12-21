@@ -31,20 +31,21 @@ export function cycles<T>(arcs: readonly Arc<T>[]) {
     }
     if (low.get(node) !== index) return;
     const component: string[] = [];
+    // Preserve the v1 witness origin independently of label collation.
+    let first = node;
     let member: string;
     do {
       member = stack.pop()!;
       active.delete(member);
       component.push(member);
+      if (compareStableKeys(member, first) < 0) first = member;
     } while (member !== node);
     component.sort(compareLabels);
     if (component.length === 1 && !outgoing.get(node)!.some(edge => edge.to === node)) return;
-    result.push({ component, witness: witnessFrom(component) });
+    result.push({ component, witness: witnessFrom(component, first) });
   }
 
-  function witnessFrom(component: string[]) {
-    // Preserve the v1 witness origin even when label collation moves it.
-    const first = component.reduce((least, member) => compareStableKeys(member, least) < 0 ? member : least);
+  function witnessFrom(component: string[], first: string) {
     const members = new Set(component);
     const seen = new Set([first]);
     const parents = new Map<string, Arc<T>>();

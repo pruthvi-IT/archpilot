@@ -50,7 +50,7 @@ function approvedRepositories(text: string | undefined, gitExecutable?: string) 
     if (source.kind === "github" && typeof source.slug === "string" && slugPattern.test(source.slug) &&
         !source.slug.endsWith(".") && !source.slug.includes("..")) sources.set(alias, { kind: "github", slug: source.slug });
     else if (source.kind === "local" && typeof source.path === "string" && source.path.length <= 1024 &&
-        isAbsolute(source.path) && !/^[\\/]{2}|[\x00-\x1f]/.test(source.path) &&
+        isAbsolute(source.path) && !/^[\\/]{2}/.test(source.path) && !/[\x00-\x1f]/.test(source.path) &&
         (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(source.path))) {
       if (!gitExecutable) throw new ConfigError("Set ARCHPILOT_REPOSITORY_GIT_EXECUTABLE for approved local repositories.");
       sources.set(alias, { kind: "local", path: source.path });
