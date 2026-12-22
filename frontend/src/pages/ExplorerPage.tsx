@@ -26,6 +26,13 @@ function edgeKey({ from, to, kind }: InventoryResponse["graph"]["edges"][number]
   return JSON.stringify([from, to, kind]);
 }
 
+function compareLabels(a: string, b: string) {
+  // Fix the display locale and break collation ties independently of input order.
+  const order = a.localeCompare(b, "en");
+  if (order !== 0 || a === b) return order;
+  return a < b ? -1 : 1;
+}
+
 function severityVariant(sev: Severity): "danger" | "warning" | "info" | "secondary" {
   if (sev === "critical" || sev === "high") return "danger";
   if (sev === "medium") return "warning";
@@ -72,7 +79,7 @@ export function ExplorerPage() {
     const sortedKeys =
       graphMode === "layer"
         ? layers.filter((layer) => groups.has(layer))
-        : [...groups.keys()].sort();
+        : [...groups.keys()].sort(compareLabels);
 
     const builtNodes: Node[] = [];
     sortedKeys.forEach((groupKey, colIndex) => {
@@ -132,7 +139,7 @@ export function ExplorerPage() {
 
   const distinctRules = useMemo(() => {
     if (!findings) return [];
-    return [...new Set(findings.findings.map((f) => f.ruleId))].sort();
+    return [...new Set(findings.findings.map((f) => f.ruleId))].sort(compareLabels);
   }, [findings]);
 
   const filteredFindings = useMemo(() => {

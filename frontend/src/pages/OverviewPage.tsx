@@ -128,7 +128,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (page: PageId) => voi
               <ProvenanceBadge provenance={scanHealth ? provenance : "unavailable"} />
             </div>
             <CardTitle className="text-2xl font-bold tabular-nums flex items-center gap-2">
-              <FileCode2 className="h-5 w-5 text-[var(--text-muted)]" />
+              <FileCode2 aria-hidden="true" className="h-5 w-5 text-[var(--text-muted)]" />
               <span>{scanHealth ? scanHealth.coverage.analyzedFiles : "Unavailable"}</span>
             </CardTitle>
           </CardHeader>

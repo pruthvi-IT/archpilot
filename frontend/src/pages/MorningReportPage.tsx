@@ -60,7 +60,7 @@ export function MorningReportPage() {
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <CardTitle className="text-base">{morningReport.title}</CardTitle>
+              <CardTitle className="text-base">{morningReport.title.trim() || "Architecture Morning Report"}</CardTitle>
               <CardDescription className="font-mono">
                 {morningReport.repository} @ {morningReport.commit.slice(0, 12)} · Job {morningReport.jobId.slice(0, 12)}…
               </CardDescription>
@@ -103,7 +103,7 @@ export function MorningReportPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-amber-500" />
+            <ShieldAlert aria-hidden="true" className="h-4 w-4 text-amber-500" />
             <span>Remaining Developer Decisions &amp; Outstanding Gates</span>
           </CardTitle>
         </CardHeader>

@@ -64,7 +64,13 @@ describe("ArchPilot Developer Console", () => {
 
     // Architecture Explorer filters confirmed vs advisory
     await user.click(screen.getByRole("button", { name: /Architecture Explorer/i }));
-    expect(screen.getByText("Interactive Dependency Graph")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Interactive Dependency Graph", level: 2 })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Feature View" }));
+    expect(screen.getAllByText(/^(?:core|presentation) · (?:auth|cart|catalog|checkout|core)$/).map(item => item.textContent))
+      .toEqual(["presentation · auth", "presentation · cart", "presentation · catalog", "presentation · checkout", "core · core", "core · core", "core · core"]);
+    const ruleSelect = screen.getByRole("combobox", { name: "Filter by rule" });
+    expect(within(ruleSelect).getAllByRole("option").map(option => option.textContent))
+      .toEqual(["All Rules", "AP002", "AP003", "AP004", "AP011", "AP102", "AP104"]);
     const categorySelect = screen.getByLabelText("Filter by category");
     await user.selectOptions(categorySelect, "advisory");
     expect(screen.getByText("2 findings shown")).toBeInTheDocument();
@@ -88,7 +94,8 @@ describe("ArchPilot Developer Console", () => {
 
     // Morning Report renders handover & export
     await user.click(screen.getByRole("button", { name: /Morning Report/i }));
-    expect(screen.getByText("ArchPilot Architecture Morning Report")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "ArchPilot Architecture Morning Report", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Remaining Developer Decisions & Outstanding Gates", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Export Sanitized JSON/i })).toBeInTheDocument();
   });
 

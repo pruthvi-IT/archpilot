@@ -261,7 +261,9 @@ type StateDirectories = {
   mkdir(path: string, options: { mode: number }): void;
 };
 
-export function prepareWorkerHomes(io: StateDirectories = { stat: lstatSync, mkdir: mkdirSync }) {
+const workerStateDirectories: StateDirectories = { stat: lstatSync, mkdir: mkdirSync };
+
+export function prepareWorkerHomes(io: StateDirectories = workerStateDirectories) {
   const state = io.stat(stateRoot);
   if (!state.isDirectory() || state.uid !== 1000 || (state.mode & 0o7777) !== 0o700) {
     throw new Error("Unsafe worker state directory");

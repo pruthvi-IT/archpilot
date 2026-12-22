@@ -17,8 +17,12 @@ export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDiv
   return <div className={cn("flex flex-col space-y-1 border-b border-[var(--border-subtle)] px-5 py-4", className)} {...props} />;
 }
 
-export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
-  return <h2 className={cn("text-sm font-semibold tracking-tight text-[var(--text-primary)]", className)} {...props} />;
+type CardTitleProps = Omit<React.HTMLAttributes<HTMLHeadingElement>, "children" | "dangerouslySetInnerHTML" | "aria-hidden"> & {
+  children: Exclude<React.ReactNode, null | undefined | boolean>;
+};
+
+export function CardTitle({ children, className, ...props }: CardTitleProps) {
+  return <h2 className={cn("text-sm font-semibold tracking-tight text-[var(--text-primary)]", className)} {...props}>{children}</h2>;
 }
 
 export function CardDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
