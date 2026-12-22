@@ -14,8 +14,8 @@ let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "archpilot-workflow-")); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-async function run(request = modelFixture(), scan = scanFixture(), requestBudget = 8) {
-  const service = new ArchitectureWorkflows(fixtureConfig(root, requestBudget), { request, scan });
+async function run(request = modelFixture(), scan = scanFixture(), requestBudget = 8, model?: string) {
+  const service = new ArchitectureWorkflows(fixtureConfig(root, requestBudget, model), { request, scan });
   try {
     const { jobId } = service.start("shop", commit, true);
     await service.wait();
@@ -64,6 +64,16 @@ it("does not trust malformed strategist output and never starts the Guardian for
   expect(result.report.tirionTasks).toEqual([]);
 });
 
+it("records only the rejected receipt condition for an otherwise valid Gemini Auditor handoff", async () => {
+  const result = await run(modelFixture({ auditorReceiptId: "receipt.with.unsupported.punctuation" }), scanFixture(), 8,
+    "google:gemini-3.5-flash-lite");
+  expect(result.status).toMatchObject({ status: "failed", failure: "INVALID_HANDOFF", completedSteps: ["input", "scan"] });
+  expect(result.status.activity).toContainEqual(expect.objectContaining({ node: "auditor", event: "handoff.invalid.receipt_id" }));
+  expect(result.handoffs.handoffs).toEqual({});
+  expect(JSON.stringify(result)).not.toContain("receipt.with.unsupported.punctuation");
+  expect(await readFile(join(root, "events.jsonl"), "utf8")).not.toContain("receipt.with.unsupported.punctuation");
+});
+
 it("rejects a claimed Auditor handoff without a real Omega tool receipt", async () => {
   const result = await run(modelFixture({ noTool: true }));
   expect(result.status).toMatchObject({ status: "failed", failure: "NO_TOOL_RECEIPT" });
@@ -79,6 +89,21 @@ it("records a transient retry, respects the persistent HTTP budget, and never cl
   expect(result.report.tirionTasks).toEqual([]);
   expect(JSON.stringify(result)).not.toContain("do-not-store-upstream");
 });
+
+it("retrieves evidence again when Omega retries the Auditor after Gemini fails on the handoff request", async () => {
+  const tools: string[] = [];
+  const result = await run(modelFixture({ before: (_agent, body) => {
+    tools.push(body.tool_choice.function.name);
+    if (tools.length === 2) return new Response(null, { status: 503 });
+  } }), scanFixture(), 8, "google:gemini-3.5-flash-lite");
+  expect(tools).toEqual(["retrieve_architecture_findings", "submit_architecture_audit", "retrieve_architecture_findings",
+    "submit_architecture_audit", "submit_refactoring_strategy", "submit_verification_review"]);
+  expect(result.status.status).toBe("succeeded");
+  expect(result.status.modelRequests.map(({ httpStatus }) => httpStatus)).toEqual([200, 503, 200, 200, 200, 200]);
+  expect(result.status.activity).toContainEqual(expect.objectContaining({ node: "auditor", event: "workflow.step.retrying", code: "PROVIDER_UPSTREAM" }));
+  expect(result.status.activity.filter(({ event }) => event === "auditor.tool_verified")).toHaveLength(1);
+  expect(Object.keys(result.handoffs.handoffs)).toEqual(["auditor", "strategist", "guardian"]);
+}, 15_000);
 
 it("stops on Gemini quota errors without automatic reattempts and stores only normalized failure data", async () => {
   const request = vi.fn<typeof fetch>().mockResolvedValue(new Response("do-not-store-quota", { status: 429 }));

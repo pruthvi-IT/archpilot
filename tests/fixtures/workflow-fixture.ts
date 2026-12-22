@@ -5,8 +5,8 @@ import type { scanArchitecture } from "../../src/architecture/service.js";
 import { loadConfig } from "../../src/config.js";
 
 export const commit = "a".repeat(40);
-export function fixtureConfig(root: string, requestBudget = 8) {
-  return loadConfig({ ARCHPILOT_LOG_LEVEL: "silent", GEMINI_API_KEY: "fixture-key", OMEGA_MODEL: "google:gemini-fixture",
+export function fixtureConfig(root: string, requestBudget = 8, model = "google:gemini-fixture") {
+  return loadConfig({ ARCHPILOT_LOG_LEVEL: "silent", GEMINI_API_KEY: "fixture-key", OMEGA_MODEL: model,
     ARCHPILOT_APPROVED_REPOSITORIES: JSON.stringify({ shop: { kind: "github", slug: "example/private-repo-canary" } }),
     ARCHPILOT_WORKFLOW_MODEL_REPOSITORIES: "shop", ARCHPILOT_WORKFLOW_RUNS_DIR: root,
     ARCHPILOT_WORKFLOW_MODEL_REQUESTS: String(requestBudget) });
@@ -46,7 +46,7 @@ function completion(body: WireBody, delta: object, finish: string) {
   { headers: { "content-type": "text/event-stream" } });
 }
 export function modelFixture(options: { before?: (agent: string, body: WireBody) => Response | undefined;
-  malformed?: boolean; noTool?: boolean; rejectFirst?: boolean } = {}): typeof fetch {
+  malformed?: boolean; noTool?: boolean; rejectFirst?: boolean; auditorReceiptId?: string } = {}): typeof fetch {
   return async (_url, init) => {
     const body = JSON.parse(String(init?.body)) as WireBody;
     const agent = role(body);
@@ -69,7 +69,7 @@ export function modelFixture(options: { before?: (agent: string, body: WireBody)
     const name = body.tool_choice.function.name;
     const args = options.malformed && agent === "strategist" ? { plans: [{ id: "do-not-store-vendor", action: "extract_contract",
       alternative: "leave_unchanged", impact: "high", risk: "low", feasibility: "high", tradeoff: "less_coupling" }] } : result;
-    return completion(body, { tool_calls: [{ ...(body.stream && { index: 0 }), id: `submit-${agent}`, type: "function",
+    return completion(body, { tool_calls: [{ ...(body.stream && { index: 0 }), id: agent === "auditor" && options.auditorReceiptId !== undefined ? options.auditorReceiptId : `submit-${agent}`, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
   };
 }

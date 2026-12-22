@@ -116,6 +116,11 @@ export function measure(text: string, line: (offset: number) => number, duplicat
           }
         }
         imports.push({ prefix, bases });
+      } else if (!owner && head === "enum" && identifier.test(at(first + 1)) && end === first + 2 && at(end) === "{") {
+        // A plain enum contains constants, not callable declarations. Keep
+        // enhanced enums (constructors, members, or complex headers) partial.
+        const values = tokens.slice(end + 1, close);
+        skippedSyntax = !values.length || !values.every((token, index) => index % 2 === 0 ? identifier.test(token.token) : token.token === ",");
       } else if (["class", "mixin", "extension", "enum"].includes(head) || at(classIndex) === "class") {
         skippedSyntax = at(end) === "{";
       } else if (!["import", "export", "part", "library", "typedef"].includes(head) && (parameters !== undefined || getter !== undefined)) {

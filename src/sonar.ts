@@ -10,7 +10,7 @@ type SonarFailure = "NOT_CONFIGURED" | "AUTH_FAILED" | "RATE_LIMITED" | "UNAVAIL
 type Gate = "OK" | "ERROR" | "WARN" | "NONE";
 export type SonarEvidence = {
   binding: SonarBinding; requestedRevision: string; observedAt: string; candidateVerified: false;
-} & ({ status: "unavailable"; reason: SonarFailure } | { status: "matched"; analysisId: string; analyzedAt: string;
+} & ({ status: "unavailable"; reason: SonarFailure } | { status: "matched"; analysisId: string; analyzedAt: string; analyzedRevision: string;
   gate: Gate; failedConditions: { metric: string; actual?: string; threshold?: string }[];
   metrics: Partial<Record<Metric, number>>; issueTotal: number; issues: { rule: string; severity: string }[]; issuesTruncated: boolean });
 
@@ -33,17 +33,14 @@ export function validSonarBinding(binding: SonarBinding) {
       binding.scope === "target" && binding.project.toLowerCase() !== ownSonarProject.toLowerCase());
 }
 
-export async function readSonar(binding: SonarBinding, requestedRevision: string, token: string | undefined,
-    signal: AbortSignal, request = globalThis.fetch): Promise<SonarEvidence> {
-  const context = { binding, requestedRevision, observedAt: new Date().toISOString(), candidateVerified: false } as const;
-  const unavailable = (reason: SonarFailure) => ({ ...context, status: "unavailable" as const, reason });
-  if (!validSonarBinding(binding) || !shaPattern.test(requestedRevision)) return unavailable("MISSING_EVIDENCE");
-  if (!token || !/^[\x21-\x7e]{1,512}$/.test(token)) return unavailable("NOT_CONFIGURED");
+const validToken = (token: string) => /^[\x21-\x7e]{1,512}$/.test(token);
+
+function sonarClient(binding: SonarBinding, token: string | undefined, signal: AbortSignal, request: typeof fetch) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
   async function get(endpoint: string, query: Record<string, string>) {
     const url = new URL(`/api/${endpoint}`, origin);
     url.search = new URLSearchParams(query).toString();
-    const response = await request(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    const response = await request(url, { headers: { ...(token && { Authorization: `Bearer ${token}` }), Accept: "application/json" },
       redirect: "error", signal: deadline });
     if (!response.ok || !response.body) {
       await response.body?.cancel();
@@ -73,20 +70,58 @@ export async function readSonar(binding: SonarBinding, requestedRevision: string
     }
     return { key, revision, date: new Date(date).toISOString() };
   }
+  async function gateFor(analysisId: string) {
+    const status = record((await get("qualitygates/project_status", { analysisId })).projectStatus);
+    const gate = (["OK", "ERROR", "WARN"] as const).find(item => item === status.status);
+    if (!gate) throw new SonarError("MISSING_EVIDENCE");
+    return { gate, status };
+  }
+  return { get, latest, gateFor };
+}
+
+function checkContext(binding: SonarBinding, requestedRevision: string) {
+  const context = { binding, requestedRevision, observedAt: new Date().toISOString(), candidateVerified: false } as const;
+  return { context, unavailable: (reason: SonarFailure) => ({ ...context, status: "unavailable" as const, reason }) };
+}
+
+// A dashboard scan only needs the public analysis and its pinned quality gate.
+// Private projects still require a server-side token; their access errors are not bypassed.
+export async function readSonarBaseline(binding: SonarBinding, requestedRevision: string, token: string | undefined,
+    signal: AbortSignal, request = globalThis.fetch) {
+  const { context, unavailable } = checkContext(binding, requestedRevision);
+  if (binding.scope !== "target" || !validSonarBinding(binding) || !shaPattern.test(requestedRevision)) return unavailable("MISSING_EVIDENCE");
+  if (token !== undefined && !validToken(token)) return unavailable("NOT_CONFIGURED");
+  const { latest, gateFor } = sonarClient(binding, token, signal, request);
   try {
     const analysis = await latest();
     if (analysis.revision !== requestedRevision) return unavailable("REVISION_MISMATCH");
-    const gateResponse = await get("qualitygates/project_status", { analysisId: analysis.key });
+    const { gate } = await gateFor(analysis.key);
+    return { ...context, status: "matched" as const, analysisId: analysis.key, analyzedAt: analysis.date, analyzedRevision: analysis.revision, gate };
+  } catch (error) {
+    signal.throwIfAborted();
+    return unavailable(error instanceof SonarError ? error.code : "UNAVAILABLE");
+  }
+}
+
+export async function readSonar(binding: SonarBinding, requestedRevision: string, token: string | undefined,
+    signal: AbortSignal, request = globalThis.fetch): Promise<SonarEvidence> {
+  const { context, unavailable } = checkContext(binding, requestedRevision);
+  if (!validSonarBinding(binding) || !shaPattern.test(requestedRevision)) return unavailable("MISSING_EVIDENCE");
+  if (!token || !validToken(token)) return unavailable("NOT_CONFIGURED");
+  const { get, latest, gateFor } = sonarClient(binding, token, signal, request);
+  const branch = binding.branch;
+  try {
+    const analysis = await latest();
+    if (analysis.revision !== requestedRevision) return unavailable("REVISION_MISMATCH");
+    const { status: projectStatus, gate } = await gateFor(analysis.key);
     const metricsResponse = await get("measures/component", { component: binding.project, branch, metricKeys: metricKeys.join(",") });
     const issueResponse = await get("issues/search", { componentKeys: binding.project, branch, resolved: "false", types: "CODE_SMELL", ps: "20" });
     // Branch-only APIs have no historical-commit selector. Never use them across an analysis change.
     const after = await latest();
     if (after.key !== analysis.key || after.revision !== analysis.revision) return unavailable("ANALYSIS_CHANGED");
-    const projectStatus = record(gateResponse.projectStatus);
-    const gate = (["OK", "ERROR", "WARN", "NONE"] as const).find(status => status === projectStatus.status);
     const component = record(metricsResponse.component);
     const issueTotal = record(issueResponse.paging).total;
-    if (!gate || gate === "NONE" || component.key !== binding.project || typeof issueTotal !== "number" || !Number.isSafeInteger(issueTotal) || issueTotal < 0) {
+    if (component.key !== binding.project || typeof issueTotal !== "number" || !Number.isSafeInteger(issueTotal) || issueTotal < 0) {
       return unavailable("MISSING_EVIDENCE");
     }
     const metrics: Partial<Record<Metric, number>> = {};
@@ -101,7 +136,7 @@ export async function readSonar(binding: SonarBinding, requestedRevision: string
         threshold: numeric(errorThreshold) ? errorThreshold : undefined }] : []);
     const issues = list(issueResponse.issues).slice(0, 20).map(record).flatMap(({ project, rule, severity }) =>
       project === binding.project && safe(rule) && typeof severity === "string" && /^(?:BLOCKER|CRITICAL|MAJOR|MINOR|INFO)$/.test(severity) ? [{ rule, severity }] : []);
-    return { ...context, status: "matched", analysisId: analysis.key, analyzedAt: analysis.date, gate, failedConditions,
+    return { ...context, status: "matched", analysisId: analysis.key, analyzedAt: analysis.date, analyzedRevision: analysis.revision, gate, failedConditions,
       metrics, issueTotal, issues, issuesTruncated: issueTotal > issues.length };
   } catch (error) {
     signal.throwIfAborted();

@@ -54,15 +54,19 @@ function httpFailure(status: number): Failure {
 function safeId(input: unknown) { return typeof input === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(input) ? input : undefined; }
 function stageOf(node: string | undefined): Stage | undefined { return handoffStages.find(stage => stage === node); }
 function toolReceipts(output: unknown, expected: string[]) {
-  if (!output || typeof output !== "object" || !("toolResults" in output) || !Array.isArray(output.toolResults) || output.toolResults.length !== expected.length) return;
+  if (!output || typeof output !== "object" || !("toolResults" in output) || !Array.isArray(output.toolResults)) {
+    return { issue: "receipt_list_missing" } as const;
+  }
+  if (output.toolResults.length !== expected.length) return { issue: "receipt_count" } as const;
   const results: { id: string; content: unknown }[] = [];
   for (const [index, receipt] of output.toolResults.entries()) {
-    if (!receipt || typeof receipt !== "object" || receipt.name !== expected[index] || receipt.ok !== true) return;
+    if (!receipt || typeof receipt !== "object" || receipt.name !== expected[index]) return { issue: "receipt_order" } as const;
+    if (receipt.ok !== true) return { issue: "receipt_rejected" } as const;
     const id = safeId(receipt.id);
-    if (!id) return;
+    if (!id) return { issue: "receipt_id" } as const;
     results.push({ id, content: receipt.content });
   }
-  return results;
+  return { results } as const;
 }
 
 export type EngineDependencies = { scan: typeof scanArchitecture; request: typeof fetch;
@@ -198,6 +202,12 @@ export async function executeWorkflow(store: RunStore, job: Job, options: {
       runId: safeId(event.runtimeRunId ?? event.step?.runtimeRunId ?? event.workflowRunId),
       traceId: safeId(event.runtimeTraceId ?? event.step?.runtimeTraceId ?? event.traceId),
       code: event.kind === "workflow.step.retrying" || event.kind === "workflow.step.failed" ? failure : undefined });
+    if (event.kind === "workflow.step.retrying") {
+      // Omega restarts the agent with a fresh tool transcript, but does not send
+      // another step.started event. Keep receipt state scoped to the attempt.
+      called = false;
+      failure = undefined;
+    }
   };
   const runner = new AgentWorkflowRunner({ runtime, agents: agents(job.model), journal: false, maxSupersteps: 8,
     maxConcurrency: 1, durability: "sync", onEvent,
@@ -229,9 +239,13 @@ export async function executeWorkflow(store: RunStore, job: Job, options: {
         try {
           if (!evidence) return fail("SCAN_FAILED");
           const projection = evidence.projection;
-          const receipts = toolReceipts(output, step === "auditor" ? [evidenceTool, submitTool[step]] : [submitTool[step]]);
+          const receiptCheck = toolReceipts(output, step === "auditor" ? [evidenceTool, submitTool[step]] : [submitTool[step]]);
           if (step === "auditor" && !called) return fail("NO_TOOL_RECEIPT");
-          if (!receipts) return fail("INVALID_HANDOFF");
+          if (receiptCheck.issue) {
+            store.record(job, { event: `handoff.invalid.${receiptCheck.issue}`, node: step, code: "INVALID_HANDOFF" });
+            return fail("INVALID_HANDOFF");
+          }
+          const receipts = receiptCheck.results;
           const submission = receipts.at(-1)!;
           if (step === "auditor") {
             store.record(job, { event: "auditor.tool_verified", node: step, toolId: receipts[0].id });

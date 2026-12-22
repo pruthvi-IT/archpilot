@@ -7,8 +7,9 @@ import { runTirionProposal, WorkerError, workerGeminiSecret } from "../src/tirio
 
 async function main() {
   const probe = process.argv[2] === "--approve-synthetic-tirion-probe";
-  if (process.argv.length !== 3 || (!probe && process.argv[2] !== "--approve-synthetic-gemini-and-tirion")) {
-    console.error("Pass --approve-synthetic-tirion-probe or --approve-synthetic-gemini-and-tirion to disclose only built-in synthetic Dart evidence.");
+  const serveDashboard = !probe && process.argv.length === 4 && process.argv[3] === "--serve-dashboard";
+  if ((!serveDashboard && process.argv.length !== 3) || (!probe && process.argv[2] !== "--approve-synthetic-gemini-and-tirion")) {
+    console.error("Pass --approve-synthetic-tirion-probe or --approve-synthetic-gemini-and-tirion [--serve-dashboard] to disclose only built-in synthetic Dart evidence.");
     process.exitCode = 1;
     return;
   }
@@ -51,12 +52,33 @@ async function main() {
       const toolCall = status.activity.find(event => event.event === "tirion.omega_tool_verified");
       console.log(JSON.stringify({ at: status.endedAt, fixtureCommit: fixture.commit, omegaStatus: status.status, omegaFailure: status.failure,
         completedSteps: status.completedSteps, omegaTraceDigest: digest(status.workflowTraceId), omegaToolDigest: digest(toolCall?.toolId),
-        tirionStatus: status.refactoringStatus, tirionFailure: proposal?.failure, tirionReceipt: proposal?.receipt,
+        handoffDiagnostics: status.activity.filter(event => event.event.startsWith("handoff.invalid."))
+          .map(({ node, event }) => ({ node, condition: event.slice("handoff.invalid.".length) })),
+        tirionStatus: status.refactoringStatus, tirionFailure: proposal?.failure, workerDiagnostic: proposal?.workerDiagnostic,
+        tirionReceipt: proposal?.receipt,
         before: proposal?.before, alternatives: proposal?.alternatives?.map(item => ({ id: item.id, status: item.status,
           reason: item.reason, after: item.after, findingsAddressed: item.findingsAddressed?.length })),
         selected: proposal?.selected, behaviorVerification: "not_run", repositoryWrites: "synthetic_overlay_only" }, null, 2));
       if (status.status !== "succeeded" || !toolCall?.toolId || !proposal?.receipt || proposal.status !== "pending_verification") process.exitCode = 1;
     } finally { await service.close(); }
+    if (serveDashboard) {
+      const { buildApp } = await import("../src/app.js");
+      const app = buildApp({ ...config, port: operator.port, gemini: { model: config.gemini.model, apiKey: undefined },
+        workflow: { ...config.workflow, aliases: new Set() } });
+      try {
+        const address = await app.listen({ host: config.host, port: operator.port });
+        console.log(JSON.stringify({ dashboardBackend: address, repository: "synthetic-quote", mode: "read_only" }));
+        await new Promise<void>(resolve => {
+          const stop = () => {
+            process.off("SIGINT", stop);
+            process.off("SIGTERM", stop);
+            resolve();
+          };
+          process.once("SIGINT", stop);
+          process.once("SIGTERM", stop);
+        });
+      } finally { await app.close(); }
+    }
   } finally { await fixture.cleanup(); }
 }
 

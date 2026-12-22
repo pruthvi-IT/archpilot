@@ -1,8 +1,13 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import { commit, fixtureConfig, scanFixture } from "./fixtures/workflow-fixture.js";
 
 const config = loadConfig({ ARCHPILOT_LOG_LEVEL: "silent", OMEGA_MODEL: "google:gemini-3.5-flash-lite" });
 
@@ -16,10 +21,89 @@ it("serves liveness separately from readiness and does not call an unconfigured 
     expect(ready.json().error).toMatchObject({ code: "NOT_READY", requestId: ready.headers["x-request-id"] });
     expect((await app.inject("/integrations")).json()).toEqual({
       gemini: { status: "not_configured", model: config.gemini.model },
-      tirion: { status: "disabled", repositoryWrites: "blocked", isolation: "not_verified" }
+      tirion: { status: "disabled", repositoryWrites: "blocked", isolation: "not_verified" },
+      sonar: { status: "not_configured", targets: [] }
     });
     expect(probe).not.toHaveBeenCalled();
   } finally { await app.close(); }
+});
+
+it("guards dashboard reads and publishes only approved aliases and non-secret Sonar configuration", async () => {
+  const app = buildApp({ ...config, architecture: { ...config.architecture, sources: new Map([
+    ["shop", { kind: "github", slug: "example/shop" }], ["local", { kind: "local", path: process.cwd() + "-private" }]
+  ]) }, sonar: { token: "secret-sonar-token", targets: new Map([["shop", { project: "example_shop", branch: "main", scope: "target" }]]) } });
+  try {
+    for (const url of ["/repositories", "/architecture-workflows", "/shifts/latest", "/shifts/latest/report", "/integrations"]) {
+      expect((await app.inject({ url, headers: { origin: "http://localhost:5173" } })).statusCode).toBe(403);
+      expect((await app.inject({ url, headers: { host: "example.test" } })).statusCode).toBe(403);
+    }
+    const repositories = (await app.inject("/repositories")).json();
+    expect(repositories).toEqual({ repositories: [{ alias: "shop", kind: "github" }, { alias: "local", kind: "local" }] });
+    const integrations = await app.inject("/integrations");
+    expect(integrations.body).not.toContain("secret-sonar-token");
+    expect(integrations.json().sonar.targets[0]).toMatchObject({ status: "configured", reachable: null, analyzed: null, evidenceSource: null, candidateVerified: false });
+  } finally { await app.close(); }
+});
+
+it.each(["corrupt", "missing schema"])("keeps scan-only startup available with %s workflow storage", async kind => {
+  const root = await mkdtemp(join(tmpdir(), "archpilot-optional-store-"));
+  const path = join(root, "workflow.sqlite");
+  const base = fixtureConfig(root);
+  const config = { ...base, gemini: { ...base.gemini, apiKey: undefined }, sonar: { token: "fixture-sonar-token",
+    targets: new Map([["shop", { project: "example_shop", branch: "main", scope: "target" } as const]]) } };
+  const request = vi.fn();
+  const geminiCheck = vi.fn();
+  const architectureScan = vi.fn(scanFixture());
+  const sonarBaseline = vi.fn(async (binding, requestedRevision) => ({ binding, requestedRevision,
+    status: "unavailable" as const, reason: "MISSING_EVIDENCE" as const, observedAt: new Date().toISOString(), candidateVerified: false as const }));
+  const app = buildApp(config, { geminiCheck, architectureScan, sonarBaseline, workflow: { request } });
+  try {
+    if (kind === "corrupt") await writeFile(path, "not a SQLite database: private fixture");
+    else {
+      const db = new DatabaseSync(path);
+      try { db.exec("CREATE TABLE unrelated (value TEXT)"); } finally { db.close(); }
+    }
+    const before = await readFile(path);
+    expect((await app.inject("/health")).json()).toEqual({ status: "ok" });
+    expect((await app.inject("/repositories")).json()).toEqual({ repositories: [{ alias: "shop", kind: "github" }] });
+    expect((await app.inject("/shifts/latest")).json()).toEqual({ shift: null });
+    const scan = await app.inject({ method: "POST", url: "/repository-scans", payload: { repository: "shop", revision: commit } });
+    expect(scan.statusCode).toBe(201);
+    expect((await app.inject(scan.headers.location!)).json().repository.commit).toBe(commit);
+    expect(architectureScan).toHaveBeenCalledOnce();
+    expect(sonarBaseline).toHaveBeenCalledOnce();
+    const id = "1".repeat(64);
+    for (const url of ["/architecture-workflows", ...["", "/handoffs", "/proposals", "/report"].map(suffix => `/architecture-workflows/${id}${suffix}`)]) {
+      const response = await app.inject(url);
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error).toMatchObject({ code: "WORKFLOW_STORAGE_UNAVAILABLE", requestId: response.headers["x-request-id"] });
+      expect(response.body).not.toMatch(/private fixture|workflow\.sqlite/);
+    }
+    const post = await app.inject({ method: "POST", url: "/architecture-workflows", payload: { repository: "shop", commit, approveModelEvidence: true } });
+    expect(post.statusCode).toBe(503);
+    expect(post.json().error.code).toBe("WORKFLOW_STORAGE_UNAVAILABLE");
+    const integrations = await app.inject("/integrations");
+    expect(integrations.statusCode).toBe(200);
+    expect(integrations.json().sonar.targets[0]).toMatchObject({ status: "unavailable", reason: "WORKFLOW_STORAGE_UNAVAILABLE",
+      reachable: null, analyzed: null, evidenceSource: null, candidateVerified: false });
+    expect(geminiCheck).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(await readFile(path)).toEqual(before);
+    expect(await readdir(root)).toEqual(["workflow.sqlite"]);
+  } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("does not degrade to scan-only when the configured workflow runner cannot open storage", async () => {
+  const root = await mkdtemp(join(tmpdir(), "archpilot-required-store-"));
+  const geminiCheck = vi.fn();
+  const request = vi.fn();
+  const app = buildApp(fixtureConfig(root), { geminiCheck, workflow: { request } });
+  try {
+    await writeFile(join(root, "workflow.sqlite"), "not a SQLite database");
+    await expect(app.ready()).rejects.toThrow();
+    expect(geminiCheck).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 it("moves from checking to verified only after startup probe success, without probing on GET", async () => {

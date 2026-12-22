@@ -126,6 +126,25 @@ it.each([
     .rejects.toMatchObject({ code, message: `Tirion worker: ${code}` });
 });
 
+it.each([
+  [{ error: "Provider request failed: HTTP 429 with secret-canary" }, "PROVIDER_QUOTA"],
+  [{ error: "Provider request failed: HTTP 503 with secret-canary" }, "PROVIDER_FAILED"],
+  [{ exit_classification: "budget_cap" }, "MODEL_BUDGET"],
+  [null, "PROCESS_FAILED"],
+  [{ error: "required shell sandbox unavailable on windows: secret-canary", model_steps: 0 }, "SANDBOX_UNAVAILABLE", "required_unavailable"],
+  [{ error: "Sandbox startup rejected. Use another account or review account controls. secret-canary", model_steps: 0 },
+    "SANDBOX_UNAVAILABLE", "account_controls"]
+])("classifies sanitized native failures without exposing response text", async (fields, code, sandboxReason?: string) => {
+  const body = fields ? JSON.stringify({ exit_classification: "failure", model_steps: 1, ...fields,
+    stop_reason: "secret-canary", final_text: "secret-canary" }) : "secret-canary";
+  const outcome = await runWorkerProcess(process.execPath, ["--eval",
+    "console.log(process.argv[1]); process.exitCode = 1;", "--", body],
+  { cwd: process.cwd(), env: { SystemRoot: process.env.SystemRoot }, timeout: 5000 }).catch((error: unknown) => error);
+  expect(outcome).toMatchObject({ code, diagnostic: { exitCode: 1, modelSteps: fields ? ("model_steps" in fields ? fields.model_steps : 1) : undefined,
+    stopReason: undefined, sandboxReason } });
+  expect(JSON.stringify(outcome)).not.toContain("secret-canary");
+});
+
 it("does not bless a permission-fail envelope even if the runner reports a successful process exit", async () => {
   const stdout = JSON.stringify({ ...valid, exit_classification: "permission_fail" });
   await expect(runTirionWorker(config, "probe", async () => ({ stdout })))

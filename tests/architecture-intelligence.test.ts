@@ -255,7 +255,7 @@ it("keeps fingerprints across source line drift and filters a removed edge from 
 
 it("marks missing evidence separately, records exclusions and never returns secret-bearing content", async () => {
   const result = await analyze({
-    "lib/core/incomplete.dart": "import 'missing.dart';\nString display() => '${5}';",
+    "lib/core/incomplete.dart": "import 'missing.dart';\nString display() => '${(5]}';",
     "lib/core/skip.dart": "import '../domain/user.dart';\nclass Skip {}",
     "lib/core/hidden.dart": "const password = 'synthetic-canary-secret';",
     "lib/domain/user.dart": "class User {}",
@@ -292,6 +292,68 @@ it("skips nested field expressions and resumes measurement at the next declarati
 }` }, { thresholds: { functionLines: 2 } });
   expect(health.status).toBe("complete");
   expect(findings).toMatchObject([{ ruleId: "AP009", range: { startLine: 3, endLine: 5 } }]);
+});
+
+it("measures declarations around nested string interpolation and plain enums without inventing directive edges", async () => {
+  const result = await analyze({ "lib/core/prices.dart": [
+    "enum Sort { featured, priceLow, }",
+    "class Display {",
+    "  String price(int amount) {",
+    "    final label = 'amount $amount';",
+    "    return '${amount < 0 ? '-' : ''}\\$${{'price': label}['price']}';",
+    "  }",
+    "}",
+    "String nested(int number) => '${'value $number'}';"
+  ].join("\n") }, { thresholds: { functionLines: 2 } });
+  expect(result.health).toMatchObject({ status: "complete", coverage: { partialDeclarationFiles: 0 } });
+  expect(result.inventory.graph.edges).toEqual([]);
+  expect(result.findings).toMatchObject([{ ruleId: "AP009", range: { startLine: 3, endLine: 6 } }]);
+});
+
+it("still reports interpolated directive URIs and unmeasured enhanced enums as incomplete", async () => {
+  const result = await analyze({
+    "lib/core/uri.dart": "import '${dir}/target.dart';\nclass A {}",
+    "lib/core/enhanced.dart": "enum Sort { low(1); const Sort(this.rank); final int rank; }",
+    "lib/core/broken.dart": "String empty() => '${/* missing expression */}';"
+  });
+  expect(result.inventory.graph.edges).toEqual([]);
+  expect(result.health).toMatchObject({ status: "incomplete", score: null, coverage: { partialDeclarationFiles: 2 },
+    reasons: ["INVENTORY_WARNINGS", "PARTIAL_DECLARATIONS"] });
+});
+
+it.each(["import", "export"])("keeps the readable conditional %s alternative conditional when the default URI is opaque", async kind => {
+  const result = await analyze({
+    "lib/core/a.dart": `${kind} '\${directory}/stub.dart' if (dart.library.io) 'b.dart';\nclass A {}`,
+    "lib/core/b.dart": "import 'a.dart';\nclass B {}"
+  });
+  expect(result.inventory.graph.edges).toMatchObject([
+    { from: "lib/core/a.dart", to: "lib/core/b.dart", kind },
+    { from: "lib/core/b.dart", to: "lib/core/a.dart", kind: "import" }
+  ]);
+  expect(result.health).toMatchObject({ status: "incomplete", reasons: ["INVENTORY_WARNINGS"], coverage: { conditionalRelationships: 1 } });
+  expect(result.findings.map(item => item.ruleId)).not.toContain("AP003");
+});
+
+it("classifies only the named application entry and composition root without excusing a feature dependency", async () => {
+  const files = {
+    "lib/main.dart": "import 'app/shoplite_app.dart';\nvoid main() {}",
+    "lib/app/shoplite_app.dart": "import '../features/catalogue/data/repository.dart';\nclass App {}",
+    "lib/app/other.dart": "class Other {}",
+    "lib/features/catalogue/data/repository.dart": "class ProductRepository {}",
+    "lib/features/catalogue/presentation/home.dart": "import '../data/repository.dart';\nclass Home {}"
+  };
+  const classification = [
+    { path: "lib/main.dart", layer: "core" },
+    { path: "lib/app/shoplite_app.dart", layer: "core" }
+  ];
+  const baseline = await analyze(files, { classification });
+  const result = await analyze(files, { classification: classification.map(entry => ({ ...entry, role: "composition" })) });
+  expect(result.health).toMatchObject({ status: "incomplete", score: null, reasons: ["UNCLASSIFIED_FILES"], coverage: { unclassifiedFiles: 1 } });
+  const compositionFindings = baseline.findings.filter(item => item.path === "lib/app/shoplite_app.dart");
+  expect(compositionFindings.map(item => item.ruleId)).toEqual(["AP001"]);
+  expect(result.findings.map(item => item.fingerprint)).toEqual(baseline.findings
+    .filter(item => item.path !== "lib/app/shoplite_app.dart").map(item => item.fingerprint));
+  expect(result.findings).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "AP002", path: "lib/features/catalogue/presentation/home.dart" })]));
 });
 
 it("has exact declaration thresholds and separates getters, setters, generic methods and local callbacks", async () => {

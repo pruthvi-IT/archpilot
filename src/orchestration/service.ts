@@ -9,7 +9,7 @@ import { RunStore, type Failure, type Job } from "./store.js";
 import { WorkflowRequestError } from "./workflow-error.js";
 
 const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
-const sourceId = (source: ApprovedSource) => digest(source);
+export const sourceId = (source: ApprovedSource) => digest(source);
 const maxExecutions = 4;
 const terminal = (job: Job) => job.status === "succeeded" || job.status === "incomplete" || job.status === "failed";
 
@@ -18,6 +18,7 @@ export function workflowStatus(job: Job) {
     model: job.model, requestBudget: job.requestBudget, executions: job.executions, createdAt: job.createdAt, updatedAt: job.updatedAt,
     startedAt: job.startedAt, endedAt: job.endedAt, failure: job.failure, modelRequests: job.requests, taskIds: job.taskIds,
     workflowRunId: job.workflowRunId, workflowTraceId: job.workflowTraceId,
+    provenance: job.refactoringApproved ? "synthetic_fixture" as const : "live_repository" as const,
     refactoringStatus: job.proposal?.status ?? (job.refactoringApproved ? "queued" : "not_approved"),
     completedSteps: job.checkpoint?.completedNodeIds ?? [], nextSteps: job.checkpoint?.nextNodeIds ?? [], activity: job.activity };
 }
@@ -27,8 +28,8 @@ export class ArchitectureWorkflows {
   private readonly shutdown = new AbortController();
   private busy?: Promise<void>;
   private readonly deps: EngineDependencies;
-  constructor(private readonly config: AppConfig, dependencies: Partial<EngineDependencies> = {}, private readonly onError = () => {}) {
-    this.store = new RunStore(config.workflow.root, [...config.architecture.sources.values()].flatMap(source => source.kind === "local" ? [source.path] : []));
+  constructor(private readonly config: AppConfig, dependencies: Partial<EngineDependencies> = {}, private readonly onError = () => {}, private readonly readOnly = false) {
+    this.store = new RunStore(config.workflow.root, [...config.architecture.sources.values()].flatMap(source => source.kind === "local" ? [source.path] : []), readOnly);
     this.deps = { scan: scanArchitecture, request: globalThis.fetch, ...dependencies };
   }
 
@@ -39,7 +40,7 @@ export class ArchitectureWorkflows {
   }
   scheduleSnapshot(repository: string, commit: string) { return workflowStatus(this.enqueue(repository, commit, true, false, true)); }
   async runScheduled(id: string) {
-    if (this.busy || this.shutdown.signal.aborted) return;
+    if (this.readOnly || this.busy || this.shutdown.signal.aborted) return;
     const pending = this.store.get(id);
     if (!pending?.scheduled || pending.requestBudget !== this.config.workflow.requestBudget) {
       throw new Error("Scheduled workflow approval or request budget changed.");
@@ -50,6 +51,7 @@ export class ArchitectureWorkflows {
     await this.busy;
   }
   private enqueue(repository: string, commit: string, approved: boolean, approveSyntheticRefactoring: boolean, scheduled = false) {
+    if (this.readOnly) throw new WorkflowRequestError(503, "WORKFLOW_NOT_CONFIGURED");
     if (!shaPattern.test(commit)) throw new WorkflowRequestError(400, "IMMUTABLE_COMMIT_REQUIRED");
     const source = this.config.architecture.sources.get(repository);
     if (!source) throw new WorkflowRequestError(404, "REPOSITORY_NOT_APPROVED");
@@ -69,6 +71,16 @@ export class ArchitectureWorkflows {
       requestBudget: this.config.workflow.requestBudget, timeoutMs: this.config.workflow.timeoutMs, status: "queued", createdAt: now,
       updatedAt: now, executions: 0, memory: {}, activity: [{ at: now, event: "job.model_evidence_approved" }], requests: [], taskIds: [],
       ...(approveSyntheticRefactoring && { refactoringApproved: true }), ...(scheduled && { scheduled: true }), sonarBinding });
+  }
+  latestSonarEvidence(repository: string) {
+    const source = this.config.architecture.sources.get(repository);
+    const binding = this.config.sonar.targets.get(repository);
+    if (source && binding) return this.store.latestSonarEvidence(repository, sourceId(source), binding);
+  }
+  history() {
+    const bindings = Object.fromEntries([...this.config.architecture.sources].map(([alias, source]) => [alias, sourceId(source)]));
+    return this.store.recent(JSON.stringify(bindings)).map(({ id, repository, commit, status, createdAt, updatedAt, refactoringApproved }) =>
+      ({ jobId: id, repository, commit, status, createdAt, updatedAt, provenance: refactoringApproved ? "synthetic_fixture" : "live_repository" }));
   }
   status(id: string) { return workflowStatus(this.get(id)); }
   async handoffs(id: string) {
@@ -95,7 +107,7 @@ export class ArchitectureWorkflows {
   private policy(repository: string) { return this.config.architecture.policies.get(repository) ?? defaultPolicy; }
 
   resumePending() {
-    if (this.busy || this.shutdown.signal.aborted) return;
+    if (this.readOnly || this.busy || this.shutdown.signal.aborted) return;
     this.busy = this.drain().catch(this.onError).finally(() => { this.busy = undefined; });
   }
   async wait() { await this.busy; }

@@ -32,7 +32,8 @@ type Worker = typeof runTirionProposal;
 export type ProposalState = {
   status: "running" | "interrupted" | "no_eligible_finding" | "worker_failed" | "no_change" | "rejected" | "pending_verification";
   findingId?: string; task?: Omit<RefactoringTask, "sourceEvidence">; failure?: WorkerError["code"] | CandidateFailure | "VALIDATION_FAILED";
-  receipt?: Awaited<ReturnType<Worker>>["receipt"]; before?: ReturnType<typeof summary>; rationale?: string;
+  receipt?: Awaited<ReturnType<Worker>>["receipt"]; workerDiagnostic?: WorkerError["diagnostic"];
+  before?: ReturnType<typeof summary>; rationale?: string;
   alternatives?: Comparison[]; selected?: string; verification?: "not_run";
 };
 type Admission = { root: string; commit: string; paths: readonly string[]; git: string; tirion: TirionConfig };
@@ -88,7 +89,8 @@ export function syntheticRefactoring(approval: Admission, worker: Worker = runTi
           try { run = await worker(approval.tirion, { input: proposalPrompt(task), schema: proposalSchema, signal }); }
           catch (error) {
             signal.throwIfAborted();
-            return { ...context, status: "worker_failed", failure: error instanceof WorkerError ? error.code : "RUN_FAILED" };
+            return { ...context, status: "worker_failed", failure: error instanceof WorkerError ? error.code : "RUN_FAILED",
+              workerDiagnostic: error instanceof WorkerError ? error.diagnostic : undefined };
           }
           signal.throwIfAborted();
           const received = { ...context, receipt: run.receipt };

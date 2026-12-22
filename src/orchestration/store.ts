@@ -6,6 +6,7 @@ import { FileMemoryStore } from "@future-agi/omega-memory";
 import type { Evidence, Handoffs, Stage } from "./contracts.js";
 import type { ProposalState } from "./refactoring.js";
 import type { SonarBinding, SonarEvidence } from "../sonar.js";
+import { WorkflowRequestError } from "./workflow-error.js";
 
 export const jobStatuses = ["queued", "running", "succeeded", "incomplete", "failed"] as const;
 export const failureCodes = ["APPROVAL_CHANGED", "SCAN_FAILED", "INVALID_HANDOFF", "NO_TOOL_RECEIPT", "MODEL_BUDGET", "PROVIDER_QUOTA",
@@ -40,7 +41,8 @@ function within(parent: string, child: string) {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
-function verifyRoot(root: string, protectedRoots: string[]) {
+export function verifyRoot(root: string, protectedRoots: string[]) {
+  root = canonical(resolve(root));
   if (!protectedRoots.length) return;
   for (const path of protectedRoots) {
     const target = canonical(resolve(path));
@@ -52,20 +54,67 @@ function verifyRoot(root: string, protectedRoots: string[]) {
 export class RunStore {
   private readonly db: DatabaseSync;
   private readonly root: string;
-  constructor(root: string, protectedRoots: string[]) {
+  constructor(root: string, protectedRoots: string[], readOnly = false) {
     this.root = canonical(resolve(root));
     verifyRoot(this.root, protectedRoots);
-    mkdirSync(this.root, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(this.root, "workflow.sqlite"));
-    this.db.exec(`PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS jobs (
-        id TEXT PRIMARY KEY, status TEXT NOT NULL, owner INTEGER, created TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT
-      );`);
+    if (!readOnly) mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(this.root, "workflow.sqlite"), { readOnly });
+    try {
+      if (readOnly) {
+        // SQLite can open a corrupt file or an unrelated database without loading its schema.
+        this.db.prepare("SELECT id, state, evidence FROM jobs ORDER BY created LIMIT 0");
+      } else {
+        this.db.exec(`PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+          CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY, status TEXT NOT NULL, owner INTEGER, created TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT
+          );`);
+      }
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private read<T>(query: () => T): T {
+    try { return query(); }
+    catch { throw new WorkflowRequestError(503, "WORKFLOW_STORAGE_UNAVAILABLE"); }
+  }
+
+  recent(bindings: string) {
+    return this.read(() => {
+      const rows = this.db.prepare(`SELECT state FROM jobs WHERE EXISTS (
+        SELECT 1 FROM json_each(?) AS approved
+        WHERE approved.key = json_extract(state, '$.repository') AND approved.value = json_extract(state, '$.sourceId')
+      ) ORDER BY created DESC, id DESC LIMIT 50`).all(bindings) as { state: string }[];
+      return rows.map(row => parse<Job>(row.state));
+    });
+  }
+
+  latestSonarEvidence(alias: string, sourceId: string, { project, branch, scope }: SonarBinding) {
+    return this.read(() => {
+      const row = this.db.prepare(`WITH binding(alias, source_id, project, branch, scope) AS (VALUES (?, ?, ?, ?, ?))
+        SELECT json_extract(state, '$.sonarEvidence') AS evidence FROM jobs, binding
+        WHERE json_extract(state, '$.repository') = alias AND json_extract(state, '$.sourceId') = source_id
+          AND json_extract(state, '$.sonarBinding.project') = project AND json_extract(state, '$.sonarBinding.branch') = branch
+          AND json_extract(state, '$.sonarBinding.scope') = scope
+          AND json_extract(state, '$.sonarEvidence.binding.project') = project AND json_extract(state, '$.sonarEvidence.binding.branch') = branch
+          AND json_extract(state, '$.sonarEvidence.binding.scope') = scope
+          AND json_extract(state, '$.sonarEvidence.requestedRevision') = json_extract(state, '$.commit')
+          AND (json_extract(state, '$.sonarEvidence.status') = 'unavailable' OR (
+            json_extract(state, '$.sonarEvidence.status') = 'matched'
+            AND json_extract(state, '$.sonarEvidence.analyzedRevision') = json_extract(state, '$.commit')
+          )) AND json_type(state, '$.sonarEvidence.observedAt') = 'text'
+        ORDER BY json_extract(state, '$.sonarEvidence.observedAt') DESC, created DESC, id DESC LIMIT 1`)
+        .get(alias, sourceId, project, branch, scope) as { evidence: string } | undefined;
+      return row && parse<SonarEvidence>(row.evidence);
+    });
   }
 
   get(id: string) {
-    const row = this.db.prepare("SELECT state FROM jobs WHERE id=?").get(id) as { state: string } | undefined;
-    return row && parse<Job>(row.state);
+    return this.read(() => {
+      const row = this.db.prepare("SELECT state FROM jobs WHERE id=?").get(id) as { state: string } | undefined;
+      return row && parse<Job>(row.state);
+    });
   }
   enqueue(job: Job) {
     this.db.prepare("INSERT OR IGNORE INTO jobs(id,status,created,state) VALUES (?,?,?,?)")
@@ -104,8 +153,10 @@ export class RunStore {
       if (result.changes !== 1) throw new Error("Workflow ownership lost.");
       return evidence;
     }
-    const row = this.db.prepare("SELECT evidence FROM jobs WHERE id=?").get(job.id) as { evidence: string | null } | undefined;
-    return row?.evidence ? parse<Evidence>(row.evidence) : undefined;
+    return this.read(() => {
+      const row = this.db.prepare("SELECT evidence FROM jobs WHERE id=?").get(job.id) as { evidence: string | null } | undefined;
+      return row?.evidence ? parse<Evidence>(row.evidence) : undefined;
+    });
   }
   record(job: Job, entry: Omit<Activity, "at">) {
     const event = { at: now(), ...entry };

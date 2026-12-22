@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { runDueOmegaDurableTaskSchedules } from "@future-agi/omega-core";
 import { githubHead } from "../architecture/github.js";
 import { localHead } from "../architecture/local.js";
-import { ScanError, shaPattern, validRevision } from "../architecture/snapshot.js";
+import { ScanError, shaPattern, validRevision, type ApprovedSource } from "../architecture/snapshot.js";
 import type { AppConfig } from "../config.js";
-import { ArchitectureWorkflows } from "./service.js";
+import { sourceId, type ArchitectureWorkflows } from "./service.js";
 
 const day = 86_400_000;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const snapshotKey = (alias: string, source: ApprovedSource | undefined, commit: string) => digest([alias, source, commit]);
 const now = () => new Date().toISOString();
 // Daily ticks use a stable UTC day boundary so Task Scheduler start jitter cannot skip a night.
 const dailySlot = (at: string) => `${at.slice(0, 10)}T00:00:00.000Z`;
@@ -18,8 +20,49 @@ const finished = (status: string) => ["succeeded", "incomplete", "failed"].inclu
 export type ShiftSettings = { branches: Record<string, string>; durationMs: number; pollMs: number; maxJobs: number; headRetryLimit: number };
 type Snapshot = { key: string; alias: string; commit: string; jobId?: string; status: string; failure?: string };
 type Event = { at: string; kind: string; alias?: string; code?: string };
-type Shift = { key: string; epoch: string; binding: string; startedAt: string; plannedEndAt: string; endedAt?: string;
+type SourceBindings = Record<string, string | null>;
+type Shift = { key: string; epoch: string; binding: string; sourceIds?: SourceBindings; startedAt: string; plannedEndAt: string; endedAt?: string;
   state: "running" | "paused" | "finished"; snapshots: Snapshot[]; events: Event[]; failures: Record<string, number> };
+
+function latestShift(db: DatabaseSync) {
+  return db.prepare("SELECT state,owner FROM shifts ORDER BY active DESC,started DESC LIMIT 1").get() as
+    { state: string; owner: number | null } | undefined;
+}
+
+export function readLatestShift(root: string, includeReport: boolean, approved: ReadonlyMap<string, ApprovedSource>) {
+  const path = join(root, "shifts.sqlite");
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = latestShift(db);
+    if (!row) return null;
+    const shift = JSON.parse(row.state) as Shift;
+    const { state, startedAt, plannedEndAt, endedAt } = shift;
+    const matchesSource = (alias: string) => {
+      const source = approved.get(alias);
+      return Boolean(source && shift.sourceIds?.[alias] === sourceId(source));
+    };
+    // Even legacy snapshots have a source-bound key. Alias-only legacy events do not.
+    const snapshots = shift.snapshots.filter(job => {
+      const source = approved.get(job.alias);
+      return source && job.key === snapshotKey(job.alias, source, job.commit) && (!shift.sourceIds || matchesSource(job.alias));
+    }).map(({ alias, commit, jobId, status, failure }) => ({ alias, commit, jobId, status, failure }));
+    const visibleEvents = shift.events.filter(event => event.alias === undefined ? event.kind.startsWith("shift.") : matchesSource(event.alias));
+    const events = visibleEvents.slice(-200).map(({ at, kind, alias, code }) => ({ at, kind, alias, code }));
+    const status = { state, startedAt, plannedEndAt, endedAt, mode: "read_only_analysis" as const, tirion: "not_dispatched" as const, snapshots, events,
+      elapsedMs: Math.max(0, Date.parse(endedAt ?? now()) - Date.parse(startedAt)) };
+    if (!includeReport) return status;
+    // Saved totals cover the entire shift, including sources with no snapshot (e.g. failed HEAD lookups).
+    const aliases = Object.keys(shift.sourceIds ?? {});
+    if (state !== "finished" || !aliases.length || !aliases.every(matchesSource) ||
+        snapshots.length !== shift.snapshots.length || visibleEvents.length !== shift.events.length) return null;
+    const saved = db.prepare("SELECT report FROM reports WHERE key=?").get(shift.key)?.report;
+    if (typeof saved !== "string") return null;
+    const { distinctFindings, distinctReviewReadyPlans, modelRequestsUsed, modelRequestCeiling } = JSON.parse(saved) as
+      Awaited<ReturnType<ShiftRunner["report"]>> & {};
+    return { ...status, distinctFindings, distinctReviewReadyPlans, modelRequestsUsed, modelRequestCeiling };
+  } finally { db.close(); }
+}
 
 type WorkflowPort = Pick<ArchitectureWorkflows, "scheduleSnapshot" | "runScheduled" | "status" | "report" | "interrupt">;
 export type ShiftDependencies = { workflow: WorkflowPort; head?: typeof resolveHead };
@@ -57,6 +100,7 @@ function alive(pid: number) {
 export class ShiftRunner {
   private readonly db: DatabaseSync;
   private readonly binding: string;
+  private readonly sourceIds: SourceBindings;
   constructor(private readonly config: AppConfig, private readonly settings: ShiftSettings, private readonly deps: ShiftDependencies) {
     // ArchitectureWorkflows opens and validates the same private root before the CLI constructs this runner.
     this.db = new DatabaseSync(join(config.workflow.root, "shifts.sqlite"));
@@ -68,17 +112,21 @@ export class ShiftRunner {
     this.binding = digest([settings, config.gemini.model, config.workflow.requestBudget, config.workflow.timeoutMs,
       Object.keys(settings.branches).map(alias => [alias, config.architecture.sources.get(alias), config.architecture.policies.get(alias)?.id,
         config.sonar.targets.get(alias)])]);
+    this.sourceIds = Object.fromEntries(Object.keys(settings.branches).map(alias => {
+      const source = config.architecture.sources.get(alias);
+      return [alias, source ? sourceId(source) : null];
+    }));
   }
   private latest() {
-    return this.db.prepare("SELECT state,owner FROM shifts ORDER BY active DESC,started DESC LIMIT 1").get() as
-      { state: string; owner: number | null } | undefined;
+    return latestShift(this.db);
   }
   status() {
     const row = this.latest();
     return row ? this.project(JSON.parse(row.state) as Shift) : null;
   }
   private project(shift: Shift) {
-    return { ...shift, binding: undefined, mode: "read_only_analysis", tirion: "not_dispatched",
+    const { binding: _binding, sourceIds: _sourceIds, ...state } = shift;
+    return { ...state, mode: "read_only_analysis", tirion: "not_dispatched",
       elapsedMs: Math.max(0, Date.parse(shift.endedAt ?? now()) - Date.parse(shift.startedAt)),
       snapshots: shift.snapshots.map(({ key: _key, ...job }) => job) };
   }
@@ -100,6 +148,8 @@ export class ShiftRunner {
       if (shift && shift.state !== "finished") {
         if (row!.owner !== null && alive(row!.owner)) throw new Error("SHIFT_ALREADY_RUNNING");
         if (shift.binding !== this.binding) throw new Error("SHIFT_APPROVAL_OR_SETTINGS_CHANGED");
+        // An unchanged full binding proves all original sources for an older, resumable shift.
+        shift.sourceIds ??= this.sourceIds;
         this.db.prepare("UPDATE shifts SET owner=? WHERE key=?").run(process.pid, shift.key);
         shift.state = "running";
         this.event(shift, "shift.resumed");
@@ -113,7 +163,7 @@ export class ShiftRunner {
           cadence: "interval", intervalMs: day, lastRunAt: last && dailySlot(last.startedAt), lastEpochId: last?.epoch }], queue: {
           queueDueTask: async (plan, { scheduleRunKey }) => {
             const startedAt = now();
-            const next: Shift = { key: scheduleRunKey, epoch: plan.nextEpochId, binding: this.binding, startedAt,
+            const next: Shift = { key: scheduleRunKey, epoch: plan.nextEpochId, binding: this.binding, sourceIds: this.sourceIds, startedAt,
               plannedEndAt: new Date(Date.parse(startedAt) + this.settings.durationMs).toISOString(), state: "running", snapshots: [], events: [], failures: {} };
             this.event(next, "shift.started", undefined, plan.dueReason);
             const result = this.db.prepare("INSERT OR IGNORE INTO shifts VALUES (?,?,1,?,?)")
@@ -129,7 +179,7 @@ export class ShiftRunner {
   }
 
   private reserve(shift: Shift, alias: string, commit: string) {
-    const key = digest([alias, this.config.architecture.sources.get(alias), commit]);
+    const key = snapshotKey(alias, this.config.architecture.sources.get(alias), commit);
     if (shift.snapshots.some(job => job.key === key)) return;
     this.db.exec("BEGIN IMMEDIATE");
     try {

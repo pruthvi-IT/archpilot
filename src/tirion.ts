@@ -32,7 +32,8 @@ ask = "archpilot-worker"
 
 type WorkerCode = "NOT_CONFIGURED" | "ISOLATION_UNVERIFIED" | "START_FAILED" | "TIMED_OUT" |
   "OUTPUT_LIMIT" | "CLI_CONTRACT_REJECTED" | "PERMISSION_DENIED" | "PROVIDER_UNREACHABLE" |
-  "AUTH_UNAVAILABLE" | "RUN_FAILED" | "INVALID_RESULT" | "DOCKER_WORKER_NO_RECEIPT" | DockerWorkerCode;
+  "AUTH_UNAVAILABLE" | "PROVIDER_QUOTA" | "PROVIDER_FAILED" | "MODEL_BUDGET" | "PROCESS_FAILED" | "SANDBOX_UNAVAILABLE" |
+  "RUN_FAILED" | "INVALID_RESULT" | "DOCKER_WORKER_NO_RECEIPT" | DockerWorkerCode;
 
 const dockerWorkerCodes = ["PERMISSION_DENIED", "INVALID_RESULT", "TIRION_INCOMPLETE", "TIRION_BUDGET_CAP",
   "PROVIDER_UNREACHABLE", "TIRION_REPORTED_FAILURE", "TIRION_CANCELLED", "TIMED_OUT", "CLI_CONTRACT_REJECTED",
@@ -41,8 +42,17 @@ const dockerWorkerCodes = ["PERMISSION_DENIED", "INVALID_RESULT", "TIRION_INCOMP
 type DockerWorkerCode = typeof dockerWorkerCodes[number];
 type RelayCode = typeof import("./docker-worker/diagnostics.js").relayFailureCodes[number];
 
+const nativeClassifications = ["connection_lost", "cancelled", "budget_cap", "permission_fail", "structured_output_invalid", "failure"] as const;
+const nativeStopReasons = ["end_turn", "tool_use", "max_tokens", "refusal"] as const;
+type NativeDiagnostic = {
+  exitClassification?: typeof nativeClassifications[number]; stopReason?: typeof nativeStopReasons[number];
+  exitCode?: number; modelSteps?: number;
+  sandboxReason?: "required_unavailable" | "helper_missing" | "helper_unverified" | "host_tier_unavailable" | "root_controls" | "state_busy" | "account_controls";
+};
+
 export class WorkerError extends Error {
-  constructor(readonly code: WorkerCode, readonly relayCode?: RelayCode, readonly upstreamStatus?: number) {
+  constructor(readonly code: WorkerCode, readonly relayCode?: RelayCode, readonly upstreamStatus?: number,
+      readonly diagnostic?: NativeDiagnostic) {
     super(`Tirion worker: ${code}`);
   }
 }
@@ -55,6 +65,41 @@ function dockerFailure(stdout: unknown) {
   const code = dockerWorkerCodes.find(value => value === receipt.workerCode);
   if (code) return new WorkerError(code, relayFailureCode(receipt.relayCode) ? receipt.relayCode : undefined,
     typeof receipt.upstreamStatus === "number" ? httpStatus(receipt.upstreamStatus) : undefined);
+}
+
+function nativeFailure(failure: { code?: unknown; stdout?: unknown; stderr?: unknown } | null) {
+  let parsed: unknown;
+  if (typeof failure?.stdout === "string" && Buffer.byteLength(failure.stdout) <= maxOutputBytes) {
+    try { parsed = JSON.parse(failure.stdout); } catch { /* The raw result is not public. */ }
+  }
+  const envelope = record(parsed) ? parsed : undefined;
+  const exitClassification = nativeClassifications.find(value => value === envelope?.exit_classification);
+  const stopReason = nativeStopReasons.find(value => value === envelope?.stop_reason);
+  const exitCode = typeof failure?.code === "number" && Number.isInteger(failure.code) && failure.code >= 0 && failure.code <= 255 ? failure.code : undefined;
+  const steps = envelope?.model_steps;
+  const modelSteps = typeof steps === "number" && Number.isInteger(steps) && steps >= 0 && steps <= 100 ? steps : undefined;
+  const diagnostics = [envelope?.error, failure?.stderr].filter((item): item is string => typeof item === "string").join("\n");
+  const sandboxReason: NativeDiagnostic["sandboxReason"] =
+    /sandbox helper could not be verified/i.test(diagnostics) ? "helper_unverified" :
+    /tirion-sandbox-spawner\.exe[^\r\n]{0,120}(?:not found|missing)/i.test(diagnostics) ? "helper_missing" :
+    /(?:process container (?:needs|is unavailable)|cannot initialize on this host)/i.test(diagnostics) ? "host_tier_unavailable" :
+    /sandbox (?:refused an unverified root|could not establish its required root controls)/i.test(diagnostics) ? "root_controls" :
+    /sandbox state is in use by another process/i.test(diagnostics) ? "state_busy" :
+    /required shell sandbox (?:is )?unavailable/i.test(diagnostics) ? "required_unavailable" :
+    modelSteps === 0 && /\bsandbox\b/i.test(diagnostics) && /\banother account\b/i.test(diagnostics) &&
+      /\baccount controls\b/i.test(diagnostics) ? "account_controls" : undefined;
+  const diagnostic = { exitCode, exitClassification, stopReason, modelSteps, sandboxReason };
+  const report = (code: WorkerCode) => new WorkerError(code, undefined, undefined, diagnostic);
+  if (sandboxReason) return report("SANDBOX_UNAVAILABLE");
+  if (exitClassification === "permission_fail" || envelope?.sandbox_degraded === true) return report("PERMISSION_DENIED");
+  if (exitClassification === "structured_output_invalid" || envelope?.structured_output_error) return report("INVALID_RESULT");
+  if (exitClassification === "budget_cap") return report("MODEL_BUDGET");
+  if (exitCode === 2) return report("CLI_CONTRACT_REJECTED");
+  if (/\b(?:credential store|not signed in|authentication required|missing credentials)\b/i.test(diagnostics)) return report("AUTH_UNAVAILABLE");
+  if (/\b(?:RESOURCE_EXHAUSTED|HTTP(?: status)? 429|rate limit(?:ed| exceeded)?|quota exceeded)\b/i.test(diagnostics)) return report("PROVIDER_QUOTA");
+  if (exitClassification === "connection_lost" || exitCode === 75) return report("PROVIDER_UNREACHABLE");
+  if (/\b(?:provider (?:error|request failed|refusal)|HTTP(?: status)? [45]\d{2})\b/i.test(diagnostics)) return report("PROVIDER_FAILED");
+  return report(envelope ? "RUN_FAILED" : "PROCESS_FAILED");
 }
 
 type RunOptions = { cwd: string; env: NodeJS.ProcessEnv; timeout: number; input?: string; signal?: AbortSignal };
@@ -78,24 +123,8 @@ export const runWorkerProcess: WorkerRunner = async (executable, args, options) 
     if (receipt) throw receipt;
     if (failure?.code === 143) throw new WorkerError("TIMED_OUT");
     if (failure?.code === "ENOENT" || failure?.code === "EACCES") throw new WorkerError("START_FAILED");
-    if (failure?.code === 2) throw new WorkerError("CLI_CONTRACT_REJECTED");
-    if (failure?.code === 75) throw new WorkerError("PROVIDER_UNREACHABLE");
-    const diagnostics = typeof failure?.stderr === "string" ? failure.stderr : "";
-    if (/\b(?:credential store|not signed in|authentication required|missing credentials)\b/i.test(diagnostics)) {
-      throw new WorkerError("AUTH_UNAVAILABLE");
-    }
-    if (typeof failure?.stdout === "string") {
-      let result: unknown;
-      try { result = JSON.parse(failure.stdout); } catch { /* Non-JSON output is not public. */ }
-      if (record(result)) {
-        if (result.exit_classification === "permission_fail" || result.sandbox_degraded === true) {
-          throw new WorkerError("PERMISSION_DENIED");
-        }
-        if (result.exit_classification === "structured_output_invalid") throw new WorkerError("INVALID_RESULT");
-      }
-    }
-    // execFile errors can include command output, provider diagnostics and credentials. Never propagate them.
-    throw new WorkerError("RUN_FAILED");
+    // execFile errors can contain raw provider output and credentials. Publish only fixed codes.
+    throw nativeFailure(failure);
   }
 };
 
@@ -201,7 +230,7 @@ async function dockerProbe(executable: string, cwd: string, seconds: number, run
     // A killed client is not evidence of a stopped container. Remove only this attempt; the
     // container also has its own deadline, no restart policy, and Docker --rm on exit.
     await run(executable, [...docker, "rm", "-f", container], { cwd, env: childEnv, timeout: 3000 }).catch(() => undefined);
-    if (!(error instanceof WorkerError) || error.code === "RUN_FAILED") throw new WorkerError("DOCKER_WORKER_NO_RECEIPT");
+    if (!(error instanceof WorkerError) || error.code === "RUN_FAILED" || error.code === "PROCESS_FAILED") throw new WorkerError("DOCKER_WORKER_NO_RECEIPT");
     throw error;
   }
 }

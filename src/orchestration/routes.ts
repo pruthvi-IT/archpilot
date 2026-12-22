@@ -16,16 +16,23 @@ const params = { type: "object", additionalProperties: false, required: ["jobId"
 function error(request: FastifyRequest, reply: FastifyReply, status: number, code: string) {
   return reply.code(status).send({ error: { code, message: "Architecture workflow request could not be completed.", requestId: request.id } });
 }
-export function registerWorkflowRoutes(app: FastifyInstance, instance: () => ArchitectureWorkflows | undefined) {
-  async function run(request: FastifyRequest, reply: FastifyReply, action: (workflows: ArchitectureWorkflows) => unknown) {
-    const service = instance();
-    if (!service) return error(request, reply, 503, "WORKFLOW_NOT_CONFIGURED");
-    try { return await action(service); }
+export type WorkflowAccess = { status: "not_configured" | "storage_unavailable" } |
+  { status: "available"; service: ArchitectureWorkflows };
+
+export function registerWorkflowRoutes(app: FastifyInstance, instance: () => WorkflowAccess) {
+  async function run(request: FastifyRequest, reply: FastifyReply, action: (workflows: ArchitectureWorkflows) => unknown,
+      history = false) {
+    const access = instance();
+    if (access.status === "storage_unavailable") return error(request, reply, 503, "WORKFLOW_STORAGE_UNAVAILABLE");
+    if (access.status !== "available") return history ? { workflows: [] } : error(request, reply, 503, "WORKFLOW_NOT_CONFIGURED");
+    try { return await action(access.service); }
     catch (failure) {
       if (failure instanceof WorkflowRequestError) return error(request, reply, failure.status, failure.code);
       throw failure;
     }
   }
+  app.get("/architecture-workflows", { onRequest: localClient }, (request, reply) =>
+    run(request, reply, workflows => ({ workflows: workflows.history() }), true));
   app.post<{ Body: Start }>("/architecture-workflows", {
     onRequest: localClient, schema: { body: input }, async preValidation(request, reply) {
       const body = request.body;

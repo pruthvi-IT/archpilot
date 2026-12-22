@@ -34,6 +34,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
 
       - name: Install locked dependencies
         run: npm ci
@@ -50,10 +53,24 @@ jobs:
       - name: Run tests with real V8 coverage
         run: npm run test:coverage
 
-      - name: Require a nonempty LCOV report
+      - name: Install locked frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Type check the frontend
+        run: npm --prefix frontend run typecheck
+
+      - name: Run frontend tests with real V8 coverage
+        run: npm --prefix frontend run test:coverage
+
+      - name: Build the frontend
+        run: npm --prefix frontend run build
+
+      - name: Require nonempty backend and frontend LCOV reports
         run: |
-          if (!(Test-Path 'coverage/lcov.info') -or (Get-Item 'coverage/lcov.info').Length -eq 0) {
-            throw 'Coverage generation did not produce coverage/lcov.info.'
+          foreach ($report in @('coverage/lcov.info', 'frontend/coverage/lcov.info')) {
+            if (!(Test-Path $report) -or (Get-Item $report).Length -eq 0) {
+              throw "Coverage generation did not produce $report."
+            }
           }
 
       # Fork and Dependabot PRs still run all local verification, without secrets.

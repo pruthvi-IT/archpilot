@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppConfig } from "../config.js";
+import { readSonarBaseline } from "../sonar.js";
 import { directiveKinds, layers } from "./dart.js";
 import { warningCodes } from "./inventory.js";
 import { categories, ruleIds, severities } from "./rules.js";
@@ -64,8 +65,18 @@ export async function localClient(request: FastifyRequest, reply: FastifyReply) 
   }
 }
 
-export function registerArchitectureRoutes(app: FastifyInstance, config: AppConfig["architecture"], scan = scanArchitecture) {
-  const retained = new Map<string, Inventory>();
+type ScanBaseline = {
+  project: string; branch: string; requestedRevision: string; observedAt: string; candidateVerified: false;
+} & ({ status: "matched"; analyzedRevision: string; analyzedAt: string; analysisId: string; gate: string } |
+  { status: "unavailable"; reason: string });
+const baseline = object({ project: str(180), branch: str(128), requestedRevision: commit, observedAt: str(32),
+  candidateVerified: { const: false }, status: oneOf(["matched", "unavailable"]), analyzedRevision: commit,
+  analyzedAt: str(32), analysisId: str(180), gate: oneOf(["OK", "ERROR", "WARN"]), reason: str(32) },
+  ["analyzedRevision", "analyzedAt", "analysisId", "gate", "reason"]);
+
+export function registerArchitectureRoutes(app: FastifyInstance, config: AppConfig["architecture"], scan = scanArchitecture,
+    sonar?: AppConfig["sonar"], sonarRead = readSonarBaseline, signal = new AbortController().signal) {
+  const retained = new Map<string, Inventory & { sonarBaseline?: ScanBaseline }>();
   let scanning = false;
   app.post<{ Body: { repository: string; revision: string } }>("/repository-scans", {
     onRequest: localClient,
@@ -90,8 +101,20 @@ export function registerArchitectureRoutes(app: FastifyInstance, config: AppConf
     try {
       const result = await scan(approvedAlias, source, revision, { gitExecutable: config.gitExecutable, policy: config.policies.get(approvedAlias) });
       const scanId = randomUUID();
+      const binding = sonar?.targets.get(approvedAlias);
+      let sonarBaseline: ScanBaseline | undefined;
+      if (binding && (sonar?.token || source.kind === "github")) {
+        const revision = result.repository.commit;
+        const evidence = await sonarRead(binding, revision, sonar?.token, signal);
+        const shared = { project: binding.project, branch: binding.branch, requestedRevision: revision,
+          observedAt: evidence.observedAt, candidateVerified: false } as const;
+        sonarBaseline = evidence.status === "matched" && evidence.analyzedRevision === revision
+          ? { ...shared, status: "matched", analyzedRevision: evidence.analyzedRevision, analyzedAt: evidence.analyzedAt,
+              analysisId: evidence.analysisId, gate: evidence.gate }
+          : { ...shared, status: "unavailable", reason: evidence.status === "unavailable" ? evidence.reason : "MISSING_EVIDENCE" };
+      }
       if (retained.size >= 8) retained.delete(retained.keys().next().value!);
-      retained.set(scanId, result);
+      retained.set(scanId, { ...result, sonarBaseline });
       return reply.code(201).header("location", `/repository-scans/${scanId}`).send({ scanId, repository: result.repository });
     } catch (error) {
       if (!(error instanceof ScanError)) throw error;
@@ -101,7 +124,7 @@ export function registerArchitectureRoutes(app: FastifyInstance, config: AppConf
   });
   app.get<{ Params: { scanId: string } }>("/repository-scans/:scanId", {
     onRequest: localClient,
-    schema: { params: object({ scanId: id }), response: { 200: inventory, default: errorSchema } }
+    schema: { params: object({ scanId: id }), response: { 200: object({ ...inventory.properties, sonarBaseline: baseline }, ["sonarBaseline"]), default: errorSchema } }
   }, async (request, reply) => {
     const scanId = request.params.scanId;
     const result = retained.get(scanId);

@@ -39,6 +39,8 @@ export function classify(path: string): { feature?: string; layer: Layer } {
 }
 
 const quoted = /^r?(?:'''|"""|'|")/;
+const interpolationClosers = new Map([["{", "}"], ["[", "]"], ["(", ")"]]);
+const interpolationDepthLimit = 32;
 
 // Lexes Dart trivia and opaque strings; only the leading directive block is interpreted.
 // No AST, analyzer, constant evaluation, build resolver, or Dart execution is involved.
@@ -68,7 +70,26 @@ export class DartLexer {
     return true;
   }
 
-  token(): DartToken | undefined {
+  // Interpolation is opaque to both consumers: nested strings and delimiters
+  // are walked only to locate the outer literal's end, never emitted as tokens.
+  private interpolation(depth: number) {
+    const expected = ["}"];
+    let hasExpression = false;
+    for (let item = this.token(depth); item; item = this.token(depth)) {
+      const value = item.token;
+      if (value === "#unsupported") return false;
+      const closer = interpolationClosers.get(value);
+      if (closer) expected.push(closer);
+      else if (["}", "]", ")"].includes(value)) {
+        if (value !== expected.pop()) return false;
+        if (!expected.length) return hasExpression;
+      }
+      hasExpression = true;
+    }
+    return false;
+  }
+
+  token(depth = 0): DartToken | undefined {
     if (!this.trivia()) return { token: "#unsupported", start: this.cursor, end: this.cursor };
     const start = this.cursor;
     const ch = this.text[start];
@@ -87,8 +108,16 @@ export class DartLexer {
           return { token: "#string", value, start, end: this.cursor };
         }
         const next = this.text[this.cursor++];
-        // Stop the directive scan on interpolation; don't risk treating inner strings as directives.
-        if (!raw && next === "$") { this.cursor = this.text.length; return { token: "#unsupported", start, end: this.cursor }; }
+        if (!raw && next === "$") {
+          simple = false; // A dynamic string must never be accepted as a directive URI.
+          if (this.text[this.cursor] === "{") {
+            this.cursor++;
+            if (depth >= interpolationDepthLimit || !this.interpolation(depth + 1)) break;
+          } else {
+            if (!/[A-Za-z_]/.test(this.text[this.cursor] ?? "")) break;
+            while (/[A-Za-z0-9_]/.test(this.text[this.cursor] ?? "")) this.cursor++;
+          }
+        }
         if (!raw && next === "\\") { simple = false; this.cursor++; }
         if (delimiter.length === 1 && /[\r\n]/.test(next)) break;
       }
@@ -124,12 +153,15 @@ export function dartDirectives(text: string, locate?: (directive: DirectiveLocat
     let item = lexer.token();
     if (kind === "part" && item?.token === "of") { kind = "part_of"; item = lexer.token(); }
     const uris: string[] = [];
+    let conditional = false;
     if (kind !== "library") {
       if (item?.token === "#string" && item.value !== undefined) uris.push(item.value);
       else partial = true; // Includes named `part of` and unsupported URI literals.
     }
     while (item && item.token !== ";" && item.token !== "#unsupported") {
       if (item.token === "if" && (kind === "import" || kind === "export")) {
+        // An unreadable default URI must not make a retained alternative unconditional.
+        conditional = true;
         item = lexer.token();
         if (item?.token !== "(") break;
         do { item = lexer.token(); } while (item && ![";", ")", "#unsupported"].includes(item.token));
@@ -143,7 +175,7 @@ export function dartDirectives(text: string, locate?: (directive: DirectiveLocat
     if (item?.token !== ";") { partial = true; break; }
     if (kind !== "library") for (const uri of uris) {
       directives.push({ kind, uri });
-      locate?.({ kind, uri, start: head.start, end: item.end, conditional: uris.length > 1 });
+      locate?.({ kind, uri, start: head.start, end: item.end, conditional });
     }
     head = lexer.token();
   }

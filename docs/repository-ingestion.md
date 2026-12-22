@@ -32,7 +32,17 @@ $inventory = Invoke-RestMethod -Uri "$base/repository-scans/$($scan.scanId)"
 $inventory | ConvertTo-Json -Depth 12
 ```
 
-`POST` resolves the revision once and returns `201`, the receipt and a `Location` for the inventory. `GET` returns the retained result, including the repository identity, actual commit SHA, scan time, package and feature inventory, file layers, directed dependencies, external package names, unclassified paths, and counted warnings. Scans are synchronous, one at a time, with at most eight results retained in memory. Restarting loses results and is required to change the allowlist. Failed scans do not create a receipt. There is no approval endpoint and no remote browser interface. The server is only for trusted local operators/processes; do not proxy it or expose it on a network.
+`POST` resolves the revision once and returns `201`, the receipt and a `Location` for the inventory. `GET` returns the retained result, including the repository identity, actual commit SHA, scan time, package and feature inventory, file layers, directed dependencies, external package names, unclassified paths, and counted warnings. Scans are synchronous, one at a time, with at most eight results retained in memory. Restarting loses results and is required to change the allowlist. Failed scans do not create a receipt. There is no approval endpoint and no remote browser interface. The server is only for trusted local operators and processes. Do not expose it on a network or put it behind a general-purpose reverse proxy. The [local console](../frontend/docs/BACKEND_INTEGRATION.md#1-local-same-origin-boundary) uses a loopback-only, same-origin proxy.
+
+## ShopLite composition roots
+
+For the approved `pruthvi-IT/archpilot-demo` repository, `lib/main.dart` only starts the app and `lib/app/shoplite_app.dart` wires its concrete dependencies. When the approved alias is `shoplite`, use this narrowly scoped `ARCHPILOT_ARCHITECTURE_POLICIES` JSON (merge it with any other alias policies):
+
+```json
+{"shoplite":{"classification":[{"path":"lib/main.dart","layer":"core","role":"composition"},{"path":"lib/app/shoplite_app.dart","layer":"core","role":"composition"}]}}
+```
+
+Do not apply this role to the entire `lib/app` directory or to feature screens. For outgoing edges from the two named files, the composition role bypasses AP001 (layer dependencies), AP002 (presentation boundaries), and AP006 (concrete repository dependencies) where those checks would otherwise apply. All other checks and existing thresholds remain in force. Declaration measurement treats interpolated strings as opaque literals and recognizes plain enums; enhanced enums and malformed or unsupported lexical forms still prevent a complete result.
 
 ## Boundaries and limitations
 
