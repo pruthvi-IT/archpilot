@@ -11,6 +11,7 @@ import {
   previewProposals,
   previewWorkflowStatus
 } from "../data/previewFixtures";
+import { isTerminalWorkflow } from "../workflowPresentation";
 import type {
   DataProvenance,
   FindingsResponse,
@@ -56,9 +57,11 @@ export interface ConsoleState {
   morningReport: MorningReportResponse | null;
   workflowLoading: boolean;
   workflowError: string | null;
+  workflowDispatching: boolean;
 
   shiftStatus: ShiftStatusView;
   shiftReport: ShiftReport;
+  shiftJobReports: ReadonlyMap<string, MorningReportResponse | null>;
   workflowHistory: WorkflowHistory | null;
   repositories: Repositories;
   jobProvenance: DataProvenance;
@@ -89,6 +92,14 @@ type SnapshotBinding = { repository: string; commit: string };
 type SelectionRequest = { id: string | null; version: number; dispatching: boolean; binding?: SnapshotBinding };
 type ScanEvidence = { inventory: InventoryResponse; findings: FindingsResponse; scanHealth: HealthScoreResponse };
 type WorkflowEvidence = Pick<ConsoleState, "handoffs" | "proposals" | "morningReport"> & { workflowStatus: WorkflowStatusResponse };
+
+async function readBoundReport(jobId: string, repository: string, commit: string) {
+  const report = await archpilotApi.getWorkflowReport(jobId);
+  if (report.jobId !== jobId || report.repository !== repository || report.commit !== commit) {
+    throw new Error("Workflow report does not match the selected job, repository, and commit.");
+  }
+  return report;
+}
 
 function storeSelection(idKey: string, listKey: string, id: string | null, recent: string[]) {
   try {
@@ -158,8 +169,10 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const [workflowHistory, setWorkflowHistory] = useState<WorkflowHistory | null>(null);
   const [shiftStatus, setShiftStatus] = useState<ShiftStatusView | null>(null);
   const [shiftReport, setShiftReport] = useState<ShiftReport>(null);
+  const [shiftJobReports, setShiftJobReports] = useState<ReadonlyMap<string, MorningReportResponse | null>>(() => new Map());
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
+  const [workflowDispatching, setWorkflowDispatching] = useState(false);
 
   // Invalidate work synchronously on selection/mode changes, even before React commits the next render.
   const requests = useRef<{ mode: DataSourceMode; overviewVersion: number; scan: SelectionRequest; job: SelectionRequest }>({
@@ -251,16 +264,19 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
         if (version !== job.version) return;
         setWorkflowEvidence(prev => prev && { ...prev, handoffs: matching(handoffs), proposals: matching(proposals) });
       });
-      const terminal = ["succeeded", "incomplete", "failed"].includes(workflowStatus.status);
-      const loadReport = terminal ? archpilotApi.getWorkflowReport(jobId).catch(() => null).then(report => {
-        if (version !== job.version) return;
-        setWorkflowEvidence(prev => prev && { ...prev, morningReport: matching(report) });
-      }) : null;
+      const loadReport = isTerminalWorkflow(workflowStatus.status)
+        ? readBoundReport(jobId, workflowStatus.repository, workflowStatus.commit).then(report => {
+          if (version !== job.version) return;
+          setWorkflowEvidence(prev => prev && { ...prev, morningReport: report });
+        }).catch((err: unknown) => {
+          if (version !== job.version) return;
+          setWorkflowError(`Could not load the saved report: ${err instanceof Error ? err.message : "Unknown error."}`);
+        }) : null;
       await Promise.all([loadHandoffsAndProposals, loadReport]);
     } catch (err) {
       if (version !== job.version) return;
       setWorkflowEvidence(null);
-      setWorkflowError(err instanceof Error ? err.message : "Failed to load workflow details.");
+      setWorkflowError(`Could not load the saved workflow status: ${err instanceof Error ? err.message : "Unknown error."}`);
     } finally {
       if (version === job.version) setWorkflowLoading(false);
     }
@@ -289,14 +305,13 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const selectJob = useCallback(async (id: string | null, binding?: SnapshotBinding) => {
     const { job, mode } = requests.current;
     if (mode !== "live") return;
-    if (job.id !== id || binding) {
-      setWorkflowEvidence(null);
-      job.binding = binding;
-    }
+    setWorkflowEvidence(null);
+    if (job.id !== id || binding) job.binding = binding;
     job.id = id;
     job.version++;
     job.dispatching = false;
     setActiveJobIdState(id);
+    setWorkflowDispatching(false);
     setWorkflowError(null);
     if (id) {
       setRecentJobIds(prev => [id, ...prev.filter(item => item !== id)].slice(0, 8));
@@ -347,12 +362,18 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
     const saved = shift?.shift;
     const savedReport = report?.report?.startedAt === saved?.startedAt ? report?.report ?? null : null;
     setShiftReport(savedReport);
+    setShiftJobReports(new Map());
     setShiftStatus(saved ? { ...saved, key: saved.startedAt, provenance: "live_repository",
       plannedDurationHours: (Date.parse(saved.plannedEndAt) - Date.parse(saved.startedAt)) / 3_600_000,
       modelRequestsUsed: savedReport?.modelRequestsUsed, modelRequestCeiling: savedReport?.modelRequestCeiling } : {
       ...pendingShiftStatus, state: shift ? "pending" : "unavailable", provenance: "unavailable", plannedDurationHours: 0,
       note: shift ? "No shift is recorded in this backend." : "Persisted shift status could not be loaded."
     });
+    await Promise.all((savedReport?.snapshots ?? []).map(async ({ jobId, alias, commit, status }) => {
+      if (!jobId || !isTerminalWorkflow(status)) return;
+      const jobReport = await readBoundReport(jobId, alias, commit).catch(() => null);
+      if (isCurrent()) setShiftJobReports(previous => new Map(previous).set(jobId, jobReport));
+    }));
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -377,11 +398,13 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
     setWorkflowHistory(null);
     setShiftStatus(null);
     setShiftReport(null);
+    setShiftJobReports(new Map());
     setScanEvidence(null);
     setScanLoading(false);
     setScanError(null);
     setWorkflowEvidence(null);
     setWorkflowLoading(false);
+    setWorkflowDispatching(false);
     setWorkflowError(null);
     try {
       localStorage.setItem(STORAGE_KEYS.dataMode, mode);
@@ -429,10 +452,11 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
     }) => {
       const { mode, job } = requests.current;
       if (mode !== "live") throw new Error("Switch to Live Backend mode to dispatch an Omega workflow.");
+      if (job.dispatching) throw new Error("A workflow dispatch is already in progress.");
       const version = ++job.version;
       job.dispatching = true;
-      setWorkflowLoading(true);
-      setWorkflowError(null);
+      setWorkflowDispatching(true);
+      setWorkflowLoading(false);
       try {
         const receipt = await archpilotApi.startWorkflow(params);
         if (version !== job.version) return;
@@ -444,8 +468,7 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         if (version !== job.version) return;
         job.dispatching = false;
-        setWorkflowError(err instanceof Error ? err.message : "Workflow dispatch failed.");
-        setWorkflowLoading(false);
+        setWorkflowDispatching(false);
         throw err;
       }
     },
@@ -483,10 +506,12 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
         morningReport: preview ? previewMorningReport : workflowEvidence?.morningReport ?? null,
         workflowLoading: !preview && workflowLoading,
         workflowError: preview ? null : workflowError,
+        workflowDispatching: !preview && workflowDispatching,
         shiftStatus: preview ? { ...pendingShiftStatus, provenance: "preview_fixture" } : shiftStatus ?? {
           ...pendingShiftStatus, state: "unavailable", plannedDurationHours: 0, note: "Waiting for persisted shift status."
         },
         shiftReport: preview ? null : shiftReport,
+        shiftJobReports,
         workflowHistory: preview ? null : workflowHistory,
         repositories: preview ? [] : repositories,
         jobProvenance: preview ? "preview_fixture" :

@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { useConsole } from "../context/ConsoleContext";
+import { formatLocalTimestamp } from "../workflowPresentation";
 
 const PIPELINE_STAGES = [
   { id: "input", label: "Input" },
@@ -25,6 +26,7 @@ export function ActivityPage() {
     workflowStatus,
     handoffs,
     workflowLoading,
+    workflowDispatching,
     workflowError,
     activeJobId,
     workflowHistory,
@@ -37,11 +39,18 @@ export function ActivityPage() {
   const [commitInput, setCommitInput] = useState(inventory?.repository.commit ?? "");
   const [approveModelEvidence, setApproveModelEvidence] = useState(false);
   const [lookupJobId, setLookupJobId] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
+  const [dispatchError, setDispatchError] = useState<string | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const loadSavedJob = (id: string) => {
+    setLookupError(null);
+    setLookupJobId(id);
+    setActiveJobId(id);
+  };
 
   const handleDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    setFormError(null);
+    setDispatchError(null);
     try {
       const safeRepo = validateRepositoryAlias(repoInput);
       if (!COMMIT_SHA_PATTERN.test(commitInput.trim())) {
@@ -56,7 +65,7 @@ export function ActivityPage() {
         approveModelEvidence
       });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to start workflow.");
+      setDispatchError(err instanceof Error ? err.message : "Failed to start workflow.");
     }
   };
 
@@ -64,11 +73,10 @@ export function ActivityPage() {
     e.preventDefault();
     const trimmed = lookupJobId.trim();
     if (!/^[a-f0-9]{64}$/.test(trimmed)) {
-      setFormError("Job ID must be a 64-character hex digest.");
+      setLookupError("Job ID must be a 64-character hex digest.");
       return;
     }
-    setFormError(null);
-    setActiveJobId(trimmed);
+    loadSavedJob(trimmed);
   };
 
   const recoveryEvents = workflowStatus?.activity.filter(
@@ -84,7 +92,10 @@ export function ActivityPage() {
         <CardContent className="space-y-2">
           {workflowHistory === null ? <p>Workflow history unavailable.</p> : workflowHistory.length === 0 ? <p>No approved workflows recorded.</p> :
             workflowHistory.map(job => <div key={job.jobId} className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => setActiveJobId(job.jobId)}>{job.repository} @ {job.commit.slice(0, 10)}</Button>
+              <Button type="button" variant={activeJobId === job.jobId ? "default" : "outline"} size="sm"
+                aria-pressed={activeJobId === job.jobId} onClick={() => loadSavedJob(job.jobId)}>
+                {job.repository} @ {job.commit.slice(0, 10)}
+              </Button>
               <Badge variant="outline">{job.status}</Badge><ProvenanceBadge provenance={job.provenance} />
             </div>)}
         </CardContent></Card>}
@@ -149,11 +160,12 @@ export function ActivityPage() {
                     Fill from active scan
                   </button>
                 )}
-                <Button type="submit" size="sm" disabled={workflowLoading || dataMode === "preview"}>
-                  {workflowLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                <Button type="submit" size="sm" disabled={workflowDispatching || workflowLoading || dataMode === "preview"}>
+                  {workflowDispatching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                   <span>Run Workflow</span>
                 </Button>
               </div>
+              {dispatchError && <p role="alert" className="text-red-600 dark:text-red-400">{dispatchError}</p>}
             </form>
           </CardContent>
         </Card>
@@ -161,7 +173,7 @@ export function ActivityPage() {
         <Card>
           <CardHeader>
             <CardTitle>Inspect Workflow by Job ID</CardTitle>
-            <CardDescription>Query status, handoffs, and checkpoint recovery for an existing 64-char job ID.</CardDescription>
+            <CardDescription>Load saved workflow evidence by 64-character job ID. Read-only; no model approval required.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             <form onSubmit={handleLookup} className="flex gap-2">
@@ -182,10 +194,11 @@ export function ActivityPage() {
                 Active Job: {activeJobId}
               </div>
             )}
-            {(formError || workflowError) && (
+            {workflowLoading && <p role="status" className="text-xs">Loading saved workflow…</p>}
+            {(lookupError || workflowError) && (
               <div role="alert" className="flex items-center gap-2 rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-600 dark:text-red-400">
                 <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{formError ?? workflowError}</span>
+                <span>{lookupError ?? workflowError}</span>
               </div>
             )}
           </CardContent>
@@ -296,7 +309,7 @@ export function ActivityPage() {
                   <ul className="space-y-1 font-mono text-[11px]">
                     {recoveryEvents.map((ev, i) => (
                       <li key={i} className="text-[var(--text-secondary)]">
-                        [{new Date(ev.at).toLocaleTimeString()}] {ev.event} {ev.node ? `(${ev.node})` : ""}
+                        [<time dateTime={ev.at}>{formatLocalTimestamp(ev.at)}</time>] {ev.event} {ev.node ? `(${ev.node})` : ""}
                       </li>
                     ))}
                   </ul>
@@ -314,7 +327,7 @@ export function ActivityPage() {
                   <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {new Date(item.at).toLocaleTimeString()}
+                        <time dateTime={item.at}>{formatLocalTimestamp(item.at)}</time>
                       </span>
                       <span className="font-mono font-medium text-[var(--text-primary)]">{item.event}</span>
                       {item.node && <Badge variant="secondary">{item.node}</Badge>}

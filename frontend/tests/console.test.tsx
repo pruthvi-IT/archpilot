@@ -144,6 +144,101 @@ describe("ArchPilot Developer Console", () => {
     expect(screen.getByText(/7 distinct findings/)).toBeInTheDocument();
   });
 
+  it("loads both saved shift reports by history, ID, and selector without dispatching work", async () => {
+    const user = userEvent.setup();
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    const endedAt = "2026-01-01T06:00:00.000Z";
+    const shop = { alias: "shop-fixture", commit: "a".repeat(40), jobId: "b".repeat(64), status: "succeeded" };
+    const habit = { alias: "habit-fixture", commit: "c".repeat(40), jobId: "d".repeat(64), status: "incomplete" };
+    const snapshots = [shop, habit];
+    const shift = { state: "finished", startedAt, plannedEndAt: endedAt, endedAt, elapsedMs: 21_600_000,
+      mode: "read_only_analysis", tirion: "not_dispatched", snapshots, events: [{ at: startedAt, kind: "shift.resumed" }] };
+    const gaps = ["INVENTORY_WARNINGS", "UNCLASSIFIED_FILES", "PARTIAL_DECLARATIONS"];
+    const responses: Record<string, unknown> = {
+      "/api/health": { status: "ok" }, "/api/shifts/latest": { shift },
+      "/api/shifts/latest/report": { report: { ...shift, distinctFindings: 3, distinctReviewReadyPlans: 1,
+        modelRequestsUsed: 2, modelRequestCeiling: 8 } },
+      "/api/architecture-workflows": { workflows: snapshots.map(({ alias, ...job }) => ({ ...job, repository: alias,
+        createdAt: startedAt, updatedAt: endedAt, provenance: "live_repository" })) }
+    };
+    for (const { alias, ...job } of snapshots) {
+      const path = `/api/architecture-workflows/${job.jobId}`;
+      const binding = { ...job, repository: alias };
+      responses[path] = { ...previewWorkflowStatus, ...binding, provenance: "live_repository" };
+      responses[`${path}/report`] = { ...previewMorningReport, ...binding, title: `${alias} report`, generatedAt: endedAt,
+        evidenceStatus: job.status === "incomplete" ? "incomplete" : "complete", evidenceGaps: job.status === "incomplete" ? gaps : [],
+        confirmedViolations: [{ ruleId: "AP001", path: "lib/example.dart" }], advisories: [],
+        prioritizedRecommendations: [], modelRequests: [] };
+    }
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
+      Object.hasOwn(responses, url) && (!init?.method || init.method === "GET") ? Response.json(responses[url]) : new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Agent Activity" }));
+    const historyButton = await screen.findByRole("button", { name: /^habit-fixture @/ });
+    await user.click(historyButton);
+    expect(historyButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(`Active Job: ${habit.jobId}`)).toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: "Workflow Job ID" });
+    expect(input).toHaveValue(habit.jobId);
+    await user.clear(input);
+    await user.paste(shop.jobId);
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    expect(screen.getByText(`Active Job: ${shop.jobId}`)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Morning Report" }));
+    expect(await screen.findByRole("heading", { name: "shop-fixture report" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Evidence incomplete" })).not.toBeInTheDocument();
+    const selector = screen.getByLabelText("Repository / saved workflow");
+    expect(selector).toHaveValue(shop.jobId);
+    await user.selectOptions(selector, habit.jobId);
+    expect(await screen.findByRole("heading", { name: "habit-fixture report" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Evidence incomplete" })).toBeInTheDocument();
+    for (const code of gaps) expect(screen.getByText(code)).toBeInTheDocument();
+    expect(screen.getByText(/3 distinct findings · 1 review-ready plans · 2 \/ 8 model requests/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/1 findings \(1 confirmed/))).toHaveLength(2);
+    await user.click(screen.getByText("Available findings for habit-fixture"));
+    expect(within(screen.getByText("Available findings for habit-fixture").parentElement!).getByText("lib/example.dart")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Night Shift" }));
+    expect(screen.getByText("finished")).toBeInTheDocument();
+    const ended = screen.getByText("Ended At:").nextElementSibling;
+    expect(ended).toHaveAttribute("datetime", endedAt);
+    expect(ended).toHaveTextContent(/GMT(?:[+-][\d:]+)?$/);
+    expect(ended).not.toHaveTextContent(endedAt);
+    expect(fetchMock.mock.calls.every(([url, init]) => !url.includes("/repository-scans") && (!init?.method || init.method === "GET"))).toBe(true);
+  });
+
+  it("separates dispatch approval from saved report validation and retries the selected job", async () => {
+    const user = userEvent.setup();
+    const jobId = "a".repeat(64);
+    const commit = "b".repeat(40);
+    const binding = { jobId, commit, repository: "shop" };
+    const report = { ...previewMorningReport, ...binding, title: "Recovered saved report" };
+    const reportReplies = [{ ...report, evidenceGaps: null }, { ...report, repository: "different" }, report];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === `/api/architecture-workflows/${jobId}`) return Response.json({ ...previewWorkflowStatus, ...binding });
+      if (url === `/api/architecture-workflows/${jobId}/report`) return Response.json(reportReplies.shift());
+      return new Response(null, { status: 404 });
+    }));
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Agent Activity" }));
+    await user.type(screen.getByLabelText("Pinned 40-char Commit SHA"), commit);
+    await user.click(screen.getByRole("button", { name: "Run Workflow" }));
+    expect(await screen.findByText(/Explicit operator approval/)).toBeInTheDocument();
+    await user.click(screen.getByRole("textbox", { name: "Workflow Job ID" }));
+    await user.paste(jobId);
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    expect(await screen.findByText(/Could not load the saved report: .*evidenceGaps/)).toBeInTheDocument();
+    expect(screen.getByText(/Explicit operator approval/)).toBeInTheDocument();
+    expect(screen.getByText(`Active Job: ${jobId}`)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Morning Report" }));
+    expect(screen.queryByText(/Explicit operator approval/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry saved workflow" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("does not match the selected job, repository, and commit");
+    await user.click(screen.getByRole("button", { name: "Retry saved workflow" }));
+    expect(await screen.findByRole("heading", { name: "Recovered saved report" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps fixtures and retained live selections isolated across a deferred live refresh", async () => {
     const scanId = "saved-live-scan";
     const jobId = "a".repeat(64);

@@ -4,9 +4,27 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import { useConsole } from "../context/ConsoleContext";
+import { ShiftOutcomes } from "../components/ShiftOutcomes";
+import { formatLocalTimestamp, isTerminalWorkflow } from "../workflowPresentation";
+
+const evidenceGapDetails: Readonly<Record<string, string>> = {
+  INVENTORY_WARNINGS: "The repository inventory reported warnings, so some evidence may be missing or unreliable.",
+  UNCLASSIFIED_FILES: "Some files could not be assigned to an architecture layer.",
+  PARTIAL_DECLARATIONS: "Some source declarations were only partially parsed."
+};
 
 export function MorningReportPage() {
-  const { shiftReport, morningReport, jobProvenance } = useConsole();
+  const { dataMode, shiftReport, workflowHistory, activeJobId, setActiveJobId, workflowLoading, workflowError,
+    morningReport, jobProvenance } = useConsole();
+  const savedJobs = new Map<string, { alias: string; commit: string; status: string; inShift: boolean }>();
+  for (const snapshot of shiftReport?.snapshots ?? []) {
+    if (snapshot.jobId && isTerminalWorkflow(snapshot.status)) savedJobs.set(snapshot.jobId, { ...snapshot, inShift: true });
+  }
+  for (const job of workflowHistory ?? []) {
+    if (isTerminalWorkflow(job.status) && !savedJobs.has(job.jobId)) {
+      savedJobs.set(job.jobId, { alias: job.repository, commit: job.commit, status: job.status, inShift: false });
+    }
+  }
 
   const handleExport = () => {
     if (!morningReport) return;
@@ -25,36 +43,48 @@ export function MorningReportPage() {
     URL.revokeObjectURL(url);
   };
 
-  const shiftSummary = shiftReport && <Card><CardHeader><CardTitle>Persisted shift morning report</CardTitle>
-    <CardDescription>{shiftReport.startedAt} · {shiftReport.state}</CardDescription></CardHeader>
-    <CardContent>{shiftReport.distinctFindings} distinct findings · {shiftReport.distinctReviewReadyPlans} review-ready plans · {shiftReport.modelRequestsUsed} / {shiftReport.modelRequestCeiling} model requests</CardContent></Card>;
-  if (!morningReport) {
-    if (shiftSummary) return shiftSummary;
-    return (
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle>Morning Handover Report</CardTitle>
-              <CardDescription>Complete an Omega workflow or switch to Preview Fixture mode to inspect a handover report.</CardDescription>
-            </div>
-            <ProvenanceBadge provenance="unavailable" />
-          </div>
-        </CardHeader>
-        <CardContent className="py-10 text-center text-xs text-[var(--text-muted)]">
-          No terminal workflow morning report is currently loaded.
-        </CardContent>
-      </Card>
-    );
-  }
-
-  const recoveryEvents = morningReport.agentActivity.filter(
+  const recoveryEvents = morningReport?.agentActivity.filter(
     (a) => a.event === "job.resumed" || a.event === "job.interrupted" || a.event === "workflow.step.retrying"
-  );
+  ) ?? [];
 
   return (
     <div className="space-y-6">
-      {shiftSummary}
+      {shiftReport && <Card>
+        <CardHeader>
+          <CardTitle>Persisted shift morning report</CardTitle>
+          <CardDescription>
+            Shift {shiftReport.state} · Started <time dateTime={shiftReport.startedAt}>{formatLocalTimestamp(shiftReport.startedAt)}</time>
+            {shiftReport.endedAt && <> · Ended <time dateTime={shiftReport.endedAt}>{formatLocalTimestamp(shiftReport.endedAt)}</time></>}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <p className="font-semibold">{shiftReport.distinctFindings} distinct findings · {shiftReport.distinctReviewReadyPlans} review-ready plans · {shiftReport.modelRequestsUsed} / {shiftReport.modelRequestCeiling} model requests</p>
+          <h3 className="font-semibold">Repository outcomes</h3>
+          <ShiftOutcomes snapshots={shiftReport.snapshots} />
+        </CardContent>
+      </Card>}
+      {dataMode === "live" && <Card>
+        <CardHeader>
+          <CardTitle>Morning Handover Report</CardTitle>
+          <CardDescription>Switch between saved reports without dispatching a workflow.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2 text-xs">
+          <label htmlFor="saved-workflow" className="block font-semibold">Repository / saved workflow</label>
+          <select id="saved-workflow" className="max-w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] p-2"
+            value={activeJobId ?? ""} onChange={event => setActiveJobId(event.target.value || null)}>
+            <option value="">Choose a saved workflow</option>
+            {activeJobId && !savedJobs.has(activeJobId) && <option value={activeJobId}>Selected job {activeJobId.slice(0, 12)}…</option>}
+            {[...savedJobs].map(([id, { alias, commit, status, inShift }]) => <option key={id} value={id}>
+              {alias} @ {commit.slice(0, 10)} · Job {id.slice(0, 8)} · {status}{inShift ? " · This shift" : ""}
+            </option>)}
+          </select>
+          {workflowLoading ? <p role="status">Loading saved workflow…</p> : workflowError ? <>
+            <p role="alert" className="text-red-600 dark:text-red-400">{workflowError}</p>
+            {activeJobId && <Button type="button" size="sm" variant="outline" onClick={() => setActiveJobId(activeJobId)}>Retry saved workflow</Button>}
+          </> : !morningReport && <p>No terminal workflow morning report is currently loaded.</p>}
+        </CardContent>
+      </Card>}
+      {morningReport && <>
       {/* Header Summary */}
       <Card>
         <CardHeader>
@@ -64,6 +94,9 @@ export function MorningReportPage() {
               <CardDescription className="font-mono">
                 {morningReport.repository} @ {morningReport.commit.slice(0, 12)} · Job {morningReport.jobId.slice(0, 12)}…
               </CardDescription>
+              {morningReport.generatedAt && <CardDescription>
+                Generated <time dateTime={morningReport.generatedAt}>{formatLocalTimestamp(morningReport.generatedAt)}</time>
+              </CardDescription>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <ProvenanceBadge provenance={jobProvenance} />
@@ -98,6 +131,20 @@ export function MorningReportPage() {
           </div>
         </CardContent>
       </Card>
+
+      {(morningReport.evidenceStatus !== "complete" || morningReport.evidenceGaps.length > 0) && <Card>
+        <CardHeader>
+          <CardTitle>Evidence {morningReport.evidenceStatus === "complete" ? "gaps" : morningReport.evidenceStatus}</CardTitle>
+          <CardDescription>Available findings are shown, but the report does not establish a complete architecture assessment.</CardDescription>
+        </CardHeader>
+        <CardContent className="text-xs">
+          {morningReport.evidenceGaps.length ? <ul className="list-disc space-y-2 pl-4">
+            {morningReport.evidenceGaps.map(code => <li key={code}>
+              <code>{code}</code> — {Object.hasOwn(evidenceGapDetails, code) ? evidenceGapDetails[code] : "Additional evidence gap recorded by this workflow."}
+            </li>)}
+          </ul> : <p>The saved report did not specify individual gaps.</p>}
+        </CardContent>
+      </Card>}
 
       {/* Remaining Developer Decisions & Outstanding */}
       <Card>
@@ -183,6 +230,7 @@ export function MorningReportPage() {
           </CardContent>
         </Card>
       </div>
+      </>}
     </div>
   );
 }

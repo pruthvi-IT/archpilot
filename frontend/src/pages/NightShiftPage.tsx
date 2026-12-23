@@ -1,18 +1,14 @@
 import { AlertTriangle, Clock, ShieldCheck, Terminal } from "lucide-react";
 import { ProvenanceBadge } from "../components/ProvenanceBadge";
-import { Badge } from "../components/ui/badge";
+import { ShiftOutcomes } from "../components/ShiftOutcomes";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import { useConsole } from "../context/ConsoleContext";
+import { formatLocalTimestamp, isTerminalWorkflow } from "../workflowPresentation";
 
 export function NightShiftPage() {
-  const { shiftStatus } = useConsole();
+  const { shiftStatus, shiftReport } = useConsole();
 
-  const completedSnapshots = shiftStatus.snapshots.filter((s) =>
-    ["succeeded", "incomplete", "failed"].includes(s.status)
-  );
-  const pendingSnapshots = shiftStatus.snapshots.filter(
-    (s) => !["succeeded", "incomplete", "failed"].includes(s.status)
-  );
+  const terminalSnapshots = shiftStatus.snapshots.filter(snapshot => isTerminalWorkflow(snapshot.status)).length;
   const recoveryEvents = shiftStatus.events.filter((e) => e.kind === "shift.resumed");
 
   return (
@@ -59,15 +55,17 @@ export function NightShiftPage() {
           </CardHeader>
           <CardContent className="pt-3 text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5" />
-            <span>{shiftStatus.startedAt ? `Started ${new Date(shiftStatus.startedAt).toLocaleString()}` : "Not started"}</span>
+            {shiftStatus.startedAt
+              ? <span>Started <time dateTime={shiftStatus.startedAt}>{formatLocalTimestamp(shiftStatus.startedAt)}</time></span>
+              : <span>Not started</span>}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Tasks (Completed / Pending)</CardDescription>
+            <CardDescription>Tasks (Terminal / Pending)</CardDescription>
             <CardTitle className="text-xl font-mono">
-              {completedSnapshots.length} / {pendingSnapshots.length}
+              {terminalSnapshots} / {shiftStatus.snapshots.length - terminalSnapshots}
             </CardTitle>
           </CardHeader>
           <CardContent className="pt-3 text-xs text-[var(--text-secondary)]">
@@ -101,21 +99,24 @@ export function NightShiftPage() {
             <div className="grid grid-cols-2 gap-2 rounded-md border border-[var(--border-subtle)] p-3">
               <div>
                 <span className="text-[var(--text-muted)]">Started At:</span>{" "}
-                <span className="font-mono">{shiftStatus.startedAt ?? "Pending"}</span>
+                <time className="font-mono" dateTime={shiftStatus.startedAt}>{formatLocalTimestamp(shiftStatus.startedAt, "Pending")}</time>
               </div>
               <div>
                 <span className="text-[var(--text-muted)]">Planned End:</span>{" "}
-                <span className="font-mono">{shiftStatus.plannedEndAt ?? "Pending"}</span>
+                <time className="font-mono" dateTime={shiftStatus.plannedEndAt}>{formatLocalTimestamp(shiftStatus.plannedEndAt, "Pending")}</time>
               </div>
               <div>
                 <span className="text-[var(--text-muted)]">Ended At:</span>{" "}
-                <span className="font-mono">{shiftStatus.endedAt ?? "—"}</span>
+                <time className="font-mono" dateTime={shiftStatus.endedAt}>{formatLocalTimestamp(shiftStatus.endedAt)}</time>
               </div>
               <div>
                 <span className="text-[var(--text-muted)]">Recovery Events:</span>{" "}
                 <span className="font-mono">{recoveryEvents.length}</span>
               </div>
             </div>
+            {recoveryEvents.length > 0 && <ul className="space-y-1">
+              {recoveryEvents.map(({ at }, index) => <li key={index}>Resumed <time dateTime={at}>{formatLocalTimestamp(at)}</time></li>)}
+            </ul>}
             {shiftStatus.note && (
               <div className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] p-3 text-[var(--text-secondary)]">
                 <Terminal className="h-4 w-4 shrink-0 mt-0.5" />
@@ -130,24 +131,9 @@ export function NightShiftPage() {
             <CardTitle>Shift Job Activity</CardTitle>
             <CardDescription>Snapshots queued and processed during the shift</CardDescription>
           </CardHeader>
-          <CardContent className="text-xs">
-            {shiftStatus.snapshots.length === 0 ? (
-              <div className="py-8 text-center text-[var(--text-muted)]">
-                No shift snapshots have been recorded yet.
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-subtle)] rounded-md border border-[var(--border-subtle)]">
-                {shiftStatus.snapshots.map((snap, idx) => (
-                  <div key={idx} className="flex items-center justify-between px-3 py-2">
-                    <div>
-                      <span className="font-mono font-semibold">{snap.alias}</span>{" "}
-                      <span className="font-mono text-[var(--text-muted)]">@{snap.commit.slice(0, 10)}</span>
-                    </div>
-                    <Badge variant="outline">{snap.status}</Badge>
-                  </div>
-                ))}
-              </div>
-            )}
+          <CardContent className="space-y-3 text-xs">
+            {shiftReport && <p className="font-semibold">{shiftReport.distinctFindings} distinct findings · {shiftReport.distinctReviewReadyPlans} review-ready plans</p>}
+            <ShiftOutcomes snapshots={shiftStatus.snapshots} />
           </CardContent>
         </Card>
       </div>

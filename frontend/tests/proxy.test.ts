@@ -64,8 +64,11 @@ describe.each(["dev", "preview"] as const)("Vite %s API proxy", (mode) => {
       if (mode === "dev") {
         const server = await createViteServer(config);
         proxy = server;
-        await server.listen();
         if (!server.httpServer) throw new Error("Expected a Vite HTTP server");
+        // Vite 6 resolves port 0 to its default in server.listen(); bind the real proxy to an OS-assigned port.
+        const listening = once(server.httpServer, "listening");
+        server.httpServer.listen(0, loopback);
+        await listening;
         port = listeningPort(server.httpServer);
       } else {
         // Programmatic preview runs the real proxy without needing a prebuilt dist directory.

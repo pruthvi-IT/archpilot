@@ -86,7 +86,8 @@ async function requestJson<T>(path: string, schema: z.ZodType<T>, init?: Request
 
   const validated = schema.safeParse(parsedBody);
   if (!validated.success) {
-    throw new ArchPilotApiError(502, "SCHEMA_MISMATCH", "Backend response did not match expected contract.");
+    const fields = validated.error.issues.slice(0, 3).map(issue => issue.path.join(".") || "response body");
+    throw new ArchPilotApiError(502, "SCHEMA_MISMATCH", `Backend response did not match expected contract (${fields.join(", ")}).`);
   }
   return validated.data;
 }
