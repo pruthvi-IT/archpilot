@@ -1,0 +1,42 @@
+{
+  "state": "finished",
+  "mode": "read_only_analysis",
+  "startedAt": "2026-12-22T16:47:51.201Z",
+  "plannedEndAt": "2026-12-22T22:47:51.201Z",
+  "endedAt": "2026-12-22T22:47:51.207Z",
+  "elapsedMs": 21600006,
+  "tirion": "not_dispatched",
+  "distinctFindings": 172,
+  "distinctReviewReadyPlans": 4,
+  "modelRequestsUsed": 10,
+  "modelRequestCeiling": 64,
+  "eventCount": 80,
+  "pollingEvents": 72,
+  "recoveryEvents": 0,
+  "repositories": [
+    {
+      "repository": "Habit Flow",
+      "workflowStatus": "incomplete",
+      "evidenceStatus": "incomplete",
+      "evidenceGaps": [
+        "INVENTORY_WARNINGS",
+        "UNCLASSIFIED_FILES",
+        "PARTIAL_DECLARATIONS"
+      ],
+      "confirmedFindings": 121,
+      "advisoryFindings": 15,
+      "reviewReadyPlans": 0,
+      "modelRequestsUsed": 6
+    },
+    {
+      "repository": "ShopLite",
+      "workflowStatus": "succeeded",
+      "evidenceStatus": "complete",
+      "evidenceGaps": [],
+      "confirmedFindings": 34,
+      "advisoryFindings": 2,
+      "reviewReadyPlans": 4,
+      "modelRequestsUsed": 4
+    }
+  ]
+}

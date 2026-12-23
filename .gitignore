@@ -79,6 +79,9 @@ reports/
 *.tgz
 morning-report*.json
 report-task.txt
+# Only these sanitized exports are intended for public submission.
+!/submission-evidence/night-shift.log
+!/submission-evidence/morning-report.json
 
 
 # Omega is local by default. Allow only the reviewed portable framework inputs.
